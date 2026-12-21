@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+# your drawings, outputs and private data never go into git
+drawings/
+private_jobs/
+review/
+out/
+*.dxf
+*.dwg
+*.pdf
+*.xls
+*.xlsx
+!tests/fixtures/**
+private_fingerprints.txt
+.env

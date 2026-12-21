@@ -1,0 +1,25 @@
+# AGENTS.md - instructions for AI coding agents
+
+This repository is **open-mto**: a free, open-source structural steel material take-off (MTO)
+tool for PEB and hot-rolled steel buildings. It reads DXF / PDF drawings and writes an Excel MTO.
+
+If you are an AI agent (Claude Code, Antigravity, Cursor, Codex, Gemini CLI, ...) and the user
+asks for a steel take-off, follow **`skills/steel-mto/SKILL.md`** step by step. In short:
+
+1. `python mto.py inspect <drawings>` - see what the engine reads.
+2. `python mto.py render <drawings> --out review --mode light|full` - images for you to look at.
+3. Look at the sheets; check frame counts, unreadable sizes, symmetric members, typical notes,
+   connection details, exclusions and scale (checklist in the skill).
+4. Write `review.json` (format: `python mto.py schema`, `docs/REVIEW_FORMAT.md`).
+5. `python mto.py takeoff <drawings> --analysis review.json --fill-from-analysis --out mto.xlsx`
+6. Cross-check the engine vs review table, fix, re-run, then report honestly
+   (CHECK / ASSUMED rows, open questions).
+
+The estimator's measuring rules are in **`docs/RULES.md`** and always win.
+
+## Working on the code
+- Python 3.10+, `pip install -r requirements.txt`, tests: `python -m pytest -q`.
+- Engine: `engine/` (DXF / PDF reading, OCR, grids, frames, purlins, connections, weights).
+  Website: `server.py` + `web/`. CLI: `mto.py`.
+- Never commit client drawings, finished client MTOs or company names. Benchmarks on real jobs
+  stay on the contributor's own PC (see `CONTRIBUTING.md`).

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Steel MTO — Material Take-Off</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261216c" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Steel MTO</h1>
+      <p>Drop CAD / PDF Drawings &bull; 7-Step Engineering Pipeline &bull; Detailed Excel MTO</p>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card drop-card">
+      <h2>Drop Drawings to Start Material Take-Off</h2>
+      <p class="hint">Supports AutoCAD DXF (full 7-step geometry &amp; schedules), Vector PDFs, and SHX PDFs.</p>
+
+      <div id="dropZone" class="drop-zone" tabindex="0">
+        <div class="drop-icon">&#128196;</div>
+        <div class="drop-title">Drag &amp; drop drawing files here</div>
+        <div class="drop-sub">or click to browse <strong>.dxf</strong> / <strong>.pdf</strong> / <strong>.zip</strong> files (up to 500 MB each)</div>
+        <input type="file" id="dropFileInput" accept=".pdf,.dxf,.zip" multiple hidden />
+      </div>
+
+      <div id="droppedFilesWrap" class="dropped-files"></div>
+
+      <div class="drop-actions">
+        <button id="btnClearDropped" class="btn secondary">Clear Files</button>
+        <button id="btnAnalyse" class="btn secondary cta-btn" title="Claude reads the drawings first; you review its findings, then start the take-off">Analyse Drawing (Claude)</button>
+        <button id="btnStartTakeoff" class="btn primary cta-btn">Start Material Take-Off</button>
+      </div>
+
+      <div id="takeoffProgress" class="status-bar" style="display:none;"></div>
+    </section>
+
+    <section id="claudeCard" class="card" style="display:none;">
+      <div class="results-head" style="margin-bottom:8px;">
+        <div>
+          <h3>Claude Drawing Analysis</h3>
+          <p id="claudeMeta" class="hint" style="margin:0;"></p>
+        </div>
+        <label class="hint" style="display:flex;gap:6px;align-items:center;">
+          <input type="checkbox" id="chkFillFromClaude" checked />
+          Add sections Claude found that the engine misses (marked in Remarks)
+        </label>
+      </div>
+      <div id="claudeProgress" class="status-bar" style="display:none;"></div>
+      <div id="claudeBody" style="display:none;">
+        <p id="claudeSummary"></p>
+        <div id="claudeQuestions"></div>
+        <h4 class="sub-hdr">Frame views</h4>
+        <div class="table-wrap" style="max-height:220px;">
+          <table>
+            <thead><tr><th>View</th><th>Grid lines</th><th>Frames</th><th>Span (m)</th><th>Notes</th></tr></thead>
+            <tbody id="claudeFramesTbody"></tbody>
+          </table>
+        </div>
+        <h4 class="sub-hdr">Members Claude found <span class="hint">(edit or untick before the take-off)</span></h4>
+        <div class="table-wrap" style="max-height:360px;">
+          <table>
+            <thead><tr><th>Use</th><th>Type</th><th>Profile</th><th>Qty</th><th>Length (m)</th><th>Where</th><th>Basis</th><th>Conf.</th></tr></thead>
+            <tbody id="claudeMembersTbody"></tbody>
+          </table>
+        </div>
+        <div id="claudeNotes"></div>
+      </div>
+    </section>
+
+    <section id="claudeCompareCard" class="card" style="display:none;">
+      <h3>Claude vs Take-Off Engine</h3>
+      <p class="hint">Same section database for both. "agree" = within 10 %, "close" = within 25-33 %, otherwise check that section.</p>
+      <div class="table-wrap" style="max-height:360px;">
+        <table>
+          <thead><tr><th>Profile</th><th>Engine qty</th><th>Engine kg</th><th>Claude qty</th><th>Claude kg</th><th>Diff kg</th><th>Status</th></tr></thead>
+          <tbody id="claudeCompareTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="workflowCard" class="card" style="display:none;">
+      <div class="results-head" style="margin-bottom:8px;">
+        <div>
+          <h3>Engineering Workflow Log &amp; Assumptions</h3>
+          <p class="hint" style="margin:0;">Follows systematic 7-step CAD checks, RCC/shoring exclusions, and editable design parameters.</p>
+        </div>
+        <button id="btnReapplyAssump" class="btn secondary">Apply Assumptions</button>
+      </div>
+
+      <div id="workflowStepsWrap" class="workflow-steps"></div>
+
+      <div class="assump-grid">
+        <label><span>Deck Thk (mm)</span><input type="number" id="inDeckThk" step="0.05" value="0.75" /></label>
+        <label><span>Deck Rib Factor</span><input type="number" id="inDeckRib" step="0.05" value="1.35" /></label>
+        <label><span>Anchor Embed (mm)</span><input type="number" id="inAbEmbed" step="50" value="550" /></label>
+        <label><span>Purlin Lap (m)</span><input type="number" id="inPurlinLap" step="0.05" value="0" /></label>
+        <label><span>Misc Conn. Plate (%)</span><input type="number" id="inConnPct" step="0.5" value="0" /></label>
+      </div>
+
+      <div id="resultsNotes"></div>
+    </section>
+
+    <section id="resultsSection" class="card results-card" style="display:none;">
+      <div class="results-head">
+        <div>
+          <h3>Detailed Steel Material Take-Off</h3>
+          <p id="resultsMeta" class="hint" style="margin:0;"></p>
+        </div>
+        <div class="row-actions">
+          <button id="btnAddSteelRow" class="btn secondary">+ Add Row</button>
+          <button id="btnDownloadExcel" class="btn primary cta-btn">Download Detailed Excel (.xlsx)</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="steelTable">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Item / Drawing Layout</th>
+              <th>Ref / Role</th>
+              <th>Profile</th>
+              <th>Category</th>
+              <th>Grade</th>
+              <th>Qty</th>
+              <th>Length (m)</th>
+              <th>Tot Len (m)</th>
+              <th>Unit Wt</th>
+              <th>Total Wt (kg)</th>
+              <th>S. Area (m²)</th>
+              <th>Remarks</th>
+              <th>Del</th>
+            </tr>
+          </thead>
+          <tbody id="steelTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="deckAbSection" class="card" style="display:none;">
+      <h3>Decking &amp; Anchor Bolts</h3>
+      <p id="deckAbMeta" class="hint"></p>
+
+      <div id="deckWrap" style="display:none; margin-bottom:14px;">
+        <h4 class="sub-hdr">1. Composite Metal Decking</h4>
+        <div class="table-wrap" style="max-height:220px;">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Drawing Ref</th>
+                <th>Deck Description</th>
+                <th>Thk (mm)</th>
+                <th>Rib</th>
+                <th>Area (m²)</th>
+                <th>Total Wt (kg)</th>
+                <th>Del</th>
+              </tr>
+            </thead>
+            <tbody id="deckTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="abWrap" style="display:none;">
+        <h4 class="sub-hdr">2. Anchor Bolts</h4>
+        <div class="table-wrap" style="max-height:240px;">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Drawing Ref</th>
+                <th>Bolt Ref</th>
+                <th>Dia (mm)</th>
+                <th>Length (mm)</th>
+                <th>Nut Wt (kg)</th>
+                <th>Qty (pcs)</th>
+                <th>Total Wt (kg)</th>
+                <th>Del</th>
+              </tr>
+            </thead>
+            <tbody id="abTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <datalist id="profileDatalist"></datalist>
+  <script src="/static/app.js?v=20261216c"></script>
+</body>
+</html>

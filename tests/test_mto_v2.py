@@ -1,0 +1,646 @@
+"""Comprehensive unit, engineering-rule, and HTTP API tests for Steel MTO V2."""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+
+import openpyxl
+from starlette.testclient import TestClient
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from engine.calculator import compute_steel_rows
+from engine.catalog import load_catalog, lookup_profile
+from engine.excel_exporter import build_clean_mto_excel
+from engine.geometry import (
+    compute_end_deduction_mm,
+    compute_net_cut_length_m,
+    compute_net_deck_area,
+    expand_bay_by_bay_members,
+)
+from engine.validator import run_mto_verification_loop, verify_exported_workbook_sanitized
+from server import app
+
+
+def test_catalog_and_parametric_resolution():
+    cat = load_catalog()
+    assert len(cat.profile_choices) > 1500
+    assert lookup_profile(cat.records, "HEA 360")["unit_wt"] > 100.0
+    assert lookup_profile(cat.records, "Z 300x80x20x2.0")["unit_wt"] > 7.5
+    assert lookup_profile(cat.records, "BU W250/650x14 - F300x25")["unit_wt"] > 160.0
+    assert lookup_profile(cat.records, "PL 150x150x16")["unit_wt"] > 18.0
+    assert lookup_profile(cat.records, "1000mm Dia") == {}
+
+
+def test_connection_cut_lengths_and_shs_outer_edge():
+    cat = load_catalog()
+    he360 = lookup_profile(cat.records, "HE 360 A")
+    shs200 = lookup_profile(cat.records, "SHS 200x200x6")
+
+    # Flange-to-flange on HE 360 A (H = 350mm -> 175mm each side -> 8.00 - 0.35 = 7.65m)
+    d1 = compute_end_deduction_mm(he360, "COL_FLANGE")
+    d2 = compute_end_deduction_mm(he360, "COL_FLANGE")
+    assert d1 == he360["H_mm"] / 2.0
+    assert compute_net_cut_length_m(8.00, d1, d2) == round(8.0 - he360["H_mm"] / 1000.0, 4)
+
+    # Web connection -> 0 deduction
+    assert compute_end_deduction_mm(he360, "COL_WEB") == 0.0
+    assert compute_end_deduction_mm(he360, "ON_TOP") == 0.0
+
+    # SHS outer edge -> -100mm per side
+    assert compute_end_deduction_mm(shs200, "SHS_DEPTH") == 100.0
+    assert compute_net_cut_length_m(6.00, 100.0, 100.0) == 5.8
+
+
+def test_bay_by_bay_with_explicit_voids():
+    rows = expand_bay_by_bay_members(
+        drawing_ref="MEZZ (S-12)",
+        member_role="MB1",
+        profile="UB 610x229x125",
+        grade="S355",
+        grid_lines=["X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8"],
+        bay_labels=["Y1-Y2", "Y2-Y3", "Y3-Y4"],
+        bay_spans_m=[9.25, 8.30, 9.25],
+        void_cells={("X7", "Y3-Y4"), ("X8", "Y3-Y4")},
+    )
+    total_qty = sum(r["qty"] for r in rows)
+    assert total_qty == 22
+
+
+def test_net_deck_area_void_deduction():
+    res = compute_net_deck_area(
+        56.90,
+        26.80,
+        openings=[{"label": "X7-X8/Y3-Y4 Void", "length_m": 9.30, "width_m": 9.25, "qty": 1}],
+    )
+    assert res["net_sqm"] == 1438.895
+
+
+def test_verification_loop_blocks_civil_and_zero_weight():
+    cat = load_catalog()
+    bad_rows = [
+        {"drawing_ref": "FDN", "member_mark": "Bored Pile", "profile": "1000mm Dia", "qty": 4, "length_m": 10.0},
+        {"drawing_ref": "S-12", "member_mark": "Unknown", "profile": "FAKE 999", "qty": 2, "length_m": 5.0},
+    ]
+    comp = compute_steel_rows(bad_rows, cat.records)
+    rep = run_mto_verification_loop(comp, raw_rows=bad_rows)
+    assert rep.passed is False
+    assert len(rep.errors) >= 3
+
+
+def test_clean_generic_excel_has_no_company_fingerprints():
+    cat = load_catalog()
+    steel_rows = [
+        {
+            "drawing_ref": "FRAMING PLAN",
+            "member_mark": "Main Beam",
+            "profile": "HE 360 A",
+            "grade": "S355",
+            "qty": 6,
+            "length_m": 7.65,
+            "remarks": "Flange-to-flange cut",
+        },
+        {
+            "drawing_ref": "ROOF PLAN",
+            "member_mark": "Z-Purlin",
+            "profile": "Z 300x80x20x2.0",
+            "grade": "G450",
+            "qty": 16,
+            "length_m": 12.0,
+            "remarks": "Net bay length",
+        },
+    ]
+    deck_rows = [{"drawing_ref": "S-12", "ref": "Net Composite Decking", "thk_mm": 0.75, "rib_factor": 1.35, "area_sqm": 1438.90}]
+    ab_rows = [{"drawing_ref": "FDN", "ref": "M20 Anchor Bolt", "dia_mm": 20, "length_mm": 650, "nut_washer_kg": 0.22, "qty": 120}]
+
+    xlsx_bytes = build_clean_mto_excel(
+        raw_steel=steel_rows,
+        db_records=cat.records,
+        raw_deck=deck_rows,
+        raw_ab=ab_rows,
+        conn_plate_pct=0.0,
+    )
+    san = verify_exported_workbook_sanitized(xlsx_bytes)
+    assert san.passed, san.errors
+
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+    assert wb.sheetnames == ["MTO", "Deck & Anchor Bolts"]
+    ws = wb["MTO"]
+    hdr_vals = [ws.cell(3, c).value for c in range(1, 18)]
+    assert "SUB SORT" not in hdr_vals
+    assert "MRF Wt" not in hdr_vals
+    assert "Scrap Sale" not in hdr_vals
+    assert "Category" in hdr_vals
+    assert "Total S. Area (m²)" in hdr_vals
+    assert ws.cell(1, 1).value == "STRUCTURAL STEEL MATERIAL TAKE-OFF"
+    # Verify yellow parametric unit weight formula on Z-Purlin (row 5, col 12)
+    assert str(ws.cell(5, 12).value).startswith("=")
+    wb.close()
+
+
+def test_api_roundtrip():
+    client = TestClient(app)
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["profile_count"] > 1500
+
+    r_exp = client.post(
+        "/api/export-excel",
+        json={
+            "project_title": "TEST PROJECT MTO",
+            "conn_plate_pct": 0,
+            "steel_rows": [
+                {"drawing_ref": "GL-1", "member_mark": "Column", "profile": "UC 356x368x129", "grade": "S355", "qty": 4, "length_m": 8.5}
+            ],
+            "deck_rows": [],
+            "ab_rows": [],
+        },
+    )
+    assert r_exp.status_code == 200
+    assert r_exp.content[:2] == b"PK"
+
+
+def test_parametric_slash_purlin_symbols_and_concrete_rejection():
+    cat = load_catalog()
+    zp = lookup_profile(cat.records, "Z PURLINS 250/2.5")
+    assert zp["profile"] == "Z 250x75x2.5"  # user rule: 75 mm flanges, no lip
+    assert round(zp["unit_wt"], 3) == 7.85
+
+    r12 = lookup_profile(cat.records, "∅12mm")
+    assert round(r12["unit_wt"], 3) == round(144.0 / 162.0, 3)
+
+    ch260 = lookup_profile(cat.records, "CH 260x90x35")
+    assert ch260["unit_wt"] > 30.0
+    ch260_25 = lookup_profile(cat.records, "CH 260x90x25")
+    assert ch260_25["unit_wt"] == 25.0
+
+    ang = lookup_profile(cat.records, "L-50x50x3")
+    assert ang["unit_wt"] > 2.0
+    ea_cut = lookup_profile(cat.records, "EA100x100x10 x 200")
+    assert ea_cut["profile"] == "L 100X100X10" and ea_cut["default_length_m"] == 0.2
+
+    pl = lookup_profile(cat.records, "700x400x25MM")
+    assert pl["profile"] == "PL 25x400" and pl["default_length_m"] == 0.7
+    pl_mid = lookup_profile(cat.records, "200x20x460")
+    assert pl_mid["profile"] == "PL 20x200" and pl_mid["default_length_m"] == 0.46
+    tub = lookup_profile(cat.records, "TUB 120x120x8")
+    assert tub["unit_wt"] > 20.0
+
+    assert lookup_profile(cat.records, "C20/50") == {}
+    assert lookup_profile(cat.records, "C 20 x 60") == {}
+
+
+def test_dxf_mixed_viewport_units_and_dedup():
+    import ezdxf
+    from engine.parsers import run_auto_takeoff
+
+    cat = load_catalog()
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 0
+    msp = doc.modelspace()
+
+    # Framing Plan window in Meters near (20, 20)
+    msp.add_line((10, 20), (19.25, 20))
+    msp.add_text("ROOF FRAMING PLAN", dxfattribs={"insert": (12, 32)})
+    msp.add_text("UB 457x191x74", dxfattribs={"insert": (14, 20.5)})
+    msp.add_text("Z PURLINS 250/2.5", dxfattribs={"insert": (14, 24)})
+    msp.add_text("∅12mm SAG ROD", dxfattribs={"insert": (14, 26)})
+    msp.add_text("C 20 x 60 CONCRETE", dxfattribs={"insert": (14, 28)})
+    msp.add_text("Ø10 @ 150 REBAR", dxfattribs={"insert": (14, 29)})
+
+    # Detail window near (200, 20) repeating UB 457x191x74 + base plate
+    msp.add_text("TYPICAL CONNECTION DETAILS", dxfattribs={"insert": (200, 32)})
+    msp.add_text("UB 457x191x74", dxfattribs={"insert": (200, 20)})
+    msp.add_text("700x400x25mm", dxfattribs={"insert": (205, 18)})
+
+    lay_plan = doc.layouts.new("Plan_Sheet")
+    lay_plan.add_viewport(center=(150, 100), size=(280, 200), view_center_point=(15, 22), view_height=30)
+    lay_det = doc.layouts.new("Detail_Sheet")
+    lay_det.add_viewport(center=(150, 100), size=(280, 200), view_center_point=(205, 22), view_height=30)
+
+    s_buf = io.StringIO()
+    doc.write(s_buf)
+    res = run_auto_takeoff([("sample_peb.dxf", s_buf.getvalue().encode("utf-8"))], cat.records)
+
+    profs = {r["profile"]: r for r in res["steel_rows"]}
+    assert "C 20 X 60" not in profs
+    assert "10mm Dia" not in profs
+    assert "Z 250x75x2.5" in profs
+    assert "12mm Dia" in profs
+    assert profs["PL 25x400"]["length_m"] == 0.7
+    assert profs["UB 457X191X74"]["qty"] == 1
+    assert profs["UB 457X191X74"]["length_m"] == 9.25
+
+
+def test_clipped_and_unprefixed_i_sections_resolve_to_catalog():
+    from engine.catalog import load_catalog, lookup_profile
+
+    cat = load_catalog()
+    cases = {
+        "457x152x52": "UB 457X152X52",      # missing UB prefix -> was PL 52x152
+        "610X229X140": "UB 610X229X140",
+        "UB 610x29x140": "UB 610X229X140",  # one digit dropped in width
+        "UC 203X 03X46": "UC 203X203X46",
+        "20 X203X46": "UC 203X203X46",
+        "UC203X203X4": "UC 203X203X46",     # was 4.0 kg/m via parametric fallback
+    }
+    for raw, want in cases.items():
+        rec = lookup_profile(cat.records, raw)
+        assert rec.get("profile") == want, (raw, rec.get("profile"))
+        assert rec["unit_wt"] > 40
+    # Weight digits gone (610x229x1 -> 101/113/125/140 all possible): rejected, never a 1 mm plate
+    assert lookup_profile(cat.records, "610x229x1") == {}
+    assert lookup_profile(cat.records, "PL 1x229") == {}
+    # Genuine plates still parse
+    assert lookup_profile(cat.records, "200x20x460")["profile"] == "PL 20x200"
+
+
+def test_profile_scanner_reports_rejected_clipped_tokens():
+    from engine.catalog import load_catalog
+    from engine.parsers import _extract_profile_tokens
+
+    cat = load_catalog()
+    rejected: list[str] = []
+    toks = _extract_profile_tokens("CUT OF 610x229x1  UB 457x152x52", cat.records, rejected=rejected)
+    assert [c for _, c, _ in toks] == ["UB 457X152X52"]
+    assert rejected == ["610X229X1"]
+
+
+def test_ocr_json_with_control_characters_is_parsed():
+    from engine.ocr_fallback import _map_back, _parse_ocr_json
+
+    raw = '[{"path":"t.png","ox":0,"oy":0,"lines":[{"idx":0,"text":"UB 457x152x52\x01","words":[{"t":"UB\x02","x":1,"y":2,"w":3,"h":4}]}]}]'
+    tiles = _parse_ocr_json(raw)
+    assert tiles and tiles[0]["lines"][0]["words"][0]["x"] == 1
+    # rotated-tile coordinates map back onto the upright tile
+    assert _map_back(90, 100, 50, 10, 20) == (80, 10)
+    assert _map_back(270, 100, 50, 10, 20) == (20, 40)
+
+
+def test_pdf_segments_merge_into_full_member_lines():
+    from engine.pdf_contexts import _merge_collinear
+
+    pieces = [(0, 0, 10, 0, 10, "PDF"), (11, 0, 30, 0, 19, "PDF"), (0, 50, 0, 80, 30, "PDF")]
+    merged = sorted(round(s[4]) for s in _merge_collinear(pieces))
+    assert merged == [30, 30]
+
+
+def test_vector_pdf_set_runs_7_step_workflow_with_title_below_views():
+    import pymupdf as fitz
+
+    from engine.catalog import load_catalog
+    from engine.parsers import run_auto_takeoff
+
+    cat = load_catalog()
+    files = []
+    sheets = [
+        # (title, labels) - view titles are placed UNDER each view, as on CAD sheets
+        ("ROOF FLOOR FRAMING LAYOUT", [(300, 300, "UB 457x191x74")]),
+        ("CONNECTIONS DETAILS LAYOUT", [(300, 300, "PL 20x200")]),
+        (None, []),
+    ]
+    for i, (title, labels) in enumerate(sheets):
+        doc = fitz.open()
+        page = doc.new_page(width=1684, height=1191)
+        page.insert_text((1300, 1150), "SCALE 1:100", fontsize=8)
+        if title:
+            page.insert_text((200, 600), title, fontsize=10)
+        for x, y, t in labels:
+            page.insert_text((x, y), t, fontsize=8)
+        if title is None:
+            # Two stacked frame elevations: labels of the lower view sit closer to the upper title
+            page.insert_text((200, 420), "RIGID FRAME ELEVATION @ GL. 2,3", fontsize=10)
+            page.insert_text((200, 300), "UC 356X368X153", fontsize=8)
+            page.draw_line((210, 310), (210, 400))      # 90 pt * 35 mm/pt ~ 3.2 m column
+            page.insert_text((200, 470), "UC 254X254X89", fontsize=8)
+            page.draw_line((210, 480), (210, 560))
+            page.insert_text((200, 590), "RIGID FRAME ELEVATION @ GL. 15", fontsize=10)
+        files.append((f"sheet{i}.pdf", doc.tobytes()))
+        doc.close()
+
+    res = run_auto_takeoff(files, cat.records)
+    assert any("7-Step" in str(r.get("type")) for r in res["file_reports"])
+    rows = {(r["drawing_ref"].split(" [")[0], r["profile"]): r for r in res["steel_rows"]}
+    gl23 = rows[("RIGID FRAME ELEVATION @ GL. 2,3", "UC 356X368X153")]
+    assert gl23["qty"] == 2  # 1 label x 2 frames
+    assert ("RIGID FRAME ELEVATION @ GL. 15", "UC 254X254X89") in rows
+
+
+# ---- round 2: geometric purlin runs, schedule marks, compound column marks ----
+
+def _grid_ctx(extra_texts=(), segs=()):
+    # 4 frames (grids 1-4, horizontal lines at y = 0, -8, -16, -24 m) and grids A-C at x = 0, 6, 12 m
+    texts = [(-3.0, -8.0 * i, str(i + 1)) for i in range(4)] + [(6.0 * i, 4.0, "ABC"[i]) for i in range(3)]
+    texts += list(extra_texts)
+    return {"layout": "L1", "display_title": "PLAN", "unit_to_m": 1.0, "texts": texts, "struct_segs": list(segs), "vw": 40, "vh": 40}
+
+
+def test_purlin_lines_are_counted_bay_by_bay():
+    from engine.grid_geometry import count_runs_across_frames, detect_grids
+
+    # 9 purlin lines 1.5 m apart, running from 0.5 m beyond grid 1 to grid 4 (24.5 m)
+    segs = [(0.0 + 1.5 * k, 0.5, 0.0 + 1.5 * k, -24.0, 24.5, "PURLIN") for k in range(9)]
+    # a grid line that runs out to the bubbles must be ignored
+    segs.append((6.0, 4.0, 6.0, -26.0, 30.0, "column"))
+    ctx = _grid_ctx(segs=segs)
+    grids = detect_grids(ctx)
+    assert grids["num_axis"] == "y" and len(grids["num"]) == 4 and len(grids["let"]) == 3
+    res = count_runs_across_frames(ctx, grids, ctx["struct_segs"])
+    assert res["lines"] == 9 and res["pieces"] == 27  # 9 lines x 3 bays
+    first = res["bays"][0]
+    assert first[0] == "GL1-GL2" and first[2] == 8.5  # end bay runs to the line end (0.5 m overhang)
+
+
+def test_schedule_marks_counted_one_label_one_member():
+    from engine.cad_workflow import _count_schedule_marks
+    from engine.catalog import load_catalog
+
+    cat = load_catalog()
+    labels = [(3.0, -4.0 - 1.2 * r, "SJ1") for r in range(3)] + [(9.0, -4.0 - 1.2 * r, "SJ1") for r in range(3)]
+    joists = [(0.0, -4.0 - 1.2 * r + 0.2, 12.0, -4.0 - 1.2 * r + 0.2, 12.0, "BEAM") for r in range(3)]
+    ctx = _grid_ctx(extra_texts=labels, segs=joists)
+    sched = {"beam_marks": {"SJ1": "UB 406x178x74"}, "sched_boxes": []}
+    rows, used = _count_schedule_marks(ctx, sched, cat.records)
+    assert sum(r["qty"] for r in rows) == 6
+    assert {r["length_m"] for r in rows} == {6.0}  # grid A-B and B-C c/c
+    assert rows[0]["profile"] == "UB 406X178X74"
+
+
+def test_compound_column_mark_counts_every_listed_section():
+    from engine.cad_workflow import _compute_anchor_plan_members
+    from engine.catalog import load_catalog
+
+    cat = load_catalog()
+    texts = [(0.0, 0.0, "ST2"), (8.0, 0.0, "ST2"), (0.3, 0.5, "B"), (8.3, 0.5, "B")]
+    vp = {"layout": "AP", "unit_to_m": 1.0, "display_title": "ANCHOR BOLT LAYOUT", "texts": texts}
+    sched = {"mark_to_profiles": {"ST2": ["UB 457X191X74", "UC 356X368X153"]}, "bp_specs": {}, "ab_specs": {}, "sched_boxes": []}
+    rows, _, cols = _compute_anchor_plan_members([vp], sched, {"UC 356X368X153": [7.6]}, cat.records, {})
+    got = {r["profile"]: (r["qty"], r["length_m"]) for r in rows if r["member_mark"] == "Column"}
+    assert got == {"UB 457X191X74": (2, 7.6), "UC 356X368X153": (2, 7.6)}  # portal col takes main col height
+
+
+def test_wall_only_hollow_sections_are_left_out_by_default():
+    import pymupdf as fitz
+
+    from engine.catalog import load_catalog
+    from engine.parsers import run_auto_takeoff
+
+    cat = load_catalog()
+
+    def _pdf(lines):
+        doc = fitz.open()
+        page = doc.new_page(width=1684, height=1191)
+        page.insert_text((1300, 1150), "SCALE 1:100", fontsize=8)
+        for x, y, t in lines:
+            page.insert_text((x, y), t, fontsize=8)
+        page.draw_line((210, 310), (210, 400))
+        b = doc.tobytes()
+        doc.close()
+        return b
+
+    files = [
+        ("p1.pdf", _pdf([(200, 600, "ROOF FLOOR FRAMING LAYOUT"), (300, 300, "TUB 120X120X8")])),
+        ("p2.pdf", _pdf([(200, 600, "CONNECTIONS DETAILS LAYOUT"), (300, 300, "PL 20x200")])),
+        ("p3.pdf", _pdf([(200, 420, "SIDE WALL ELEVATION @ GL. A"), (200, 300, "TUB 120X120X6"), (500, 300, "TUB 120X120X8")])),
+    ]
+    res = run_auto_takeoff(files, cat.records)
+    profs = {r["profile"] for r in res["steel_rows"]}
+    assert "SHS 120X120X6" not in profs  # only on the wall elevation -> left out
+    assert any("wall-only hollow" in n for n in res["notes"])
+    res_inc = run_auto_takeoff(files, cat.records, assumptions={"include_wall_only_hollow": True})
+    assert "SHS 120X120X6" in {r["profile"] for r in res_inc["steel_rows"]}
+
+
+# ---- round 3: joint multipliers, bracing, purlin cleats, sag rods ----
+
+def test_detail_joints_counted_from_elevation_callouts_times_frames():
+    from engine.cad_workflow import _count_detail_joints
+
+    elev = {
+        "role": "ELEVATION",
+        "unit_to_m": 1.0,
+        "vw": 60.0,
+        "display_title": "E",
+        "texts": [
+            (20.0, 0.0, "RIGID FRAME ELEVATION @ GL. 4,5,6,7,13"),
+            (2.0, 8.0, "DETAIL 'A'"), (40.0, 8.0, "DETAIL 'A'"),   # eaves at both ends: 2 joints
+            (19.0, 10.0, "DETAIL 'B'"), (23.0, 10.0, "DETAIL 'B'"),  # apex: 2 rafter ends, 1 column
+        ],
+    }
+    joints, sites, _ = _count_detail_joints([elev])
+    assert joints["A"] == 10 and sites["A"] == 10   # 2 x 5 frames
+    assert joints["B"] == 10 and sites["B"] == 5    # column items once per apex column
+
+
+def test_bracing_diagonals_cleats_and_sag_rods_from_roof_lines():
+    from engine.grid_geometry import count_bracing_diagonals, count_runs_across_frames, detect_grids
+
+    purlins = [(1.5 * k, 0.5, 1.5 * k, -24.0, 24.5, "PURLIN") for k in range(9)]
+    xbr = [(0.0, 0.0, 6.0, -8.0, 10.0, "BR"), (6.0, 0.0, 0.0, -8.0, 10.0, "BR"),
+           (0.0, -16.0, 6.0, -24.0, 10.0, "BR"), (6.0, -16.0, 0.0, -24.0, 10.0, "BR"),
+           (0.0, 0.0, 12.0, -24.0, 26.8, "RAFTER")]  # long line is not a bracing rod
+    ctx = _grid_ctx(segs=purlins + xbr)
+    g = detect_grids(ctx)
+    runs = count_runs_across_frames(ctx, g, ctx["struct_segs"])
+    assert runs["cleats"] == 9 * 4          # each purlin sits on 4 frames
+    assert len(runs["gaps_m"]) == 8 and runs["n_bays"] == 3   # sag rods = 8 gaps x 3 bays
+    br = count_bracing_diagonals(ctx, g, ctx["struct_segs"])
+    assert br["rods"] == 4 and br["dropped"] == 1
+    assert set(br["bays"]) == {"GL1-GL2", "GL3-GL4"}
+
+
+# ---- SHX tender PDFs: frame titles, built-up labels, dimension-chain scale ----
+
+def test_frame_at_grid_titles_give_frame_counts():
+    from engine.cad_workflow import _extract_grid_frame_multiplier as mult
+
+    assert mult([(0, 0, "FRAME @ GRID (3 to 8)")])[0] == 6
+    assert mult([(0, 0, "FRAME @ GRID (10 to 17)")])[0] == 8
+    assert mult([(0, 0, "FRAME @ GRID ( 18 )")])[0] == 1
+    assert mult([(0, 0, "RIGID FRAME ELEVATION @ GL. 4,5,6,7,13")])[0] == 5
+
+
+def test_built_up_labels_assembled_from_ocr_pieces():
+    from engine.catalog import load_catalog, lookup_profile
+    from engine.pdf_contexts import assemble_built_up_labels
+
+    canvas = [
+        (100.0, 500.0, "WEB 650 X 14"), (112.0, 504.0, "250"), (100.0, 493.5, "FLG 300x25"),
+        (900.0, 500.0, "WEB 14"), (900.0, 493.5, "FLG 300x5"),   # clipped: takes the sheet's full reading
+    ]
+    out = assemble_built_up_labels(canvas)
+    assert [t for _, _, t in out] == ["BU W250/650x14 - F300x25"] * 2
+    assert round(lookup_profile(load_catalog().records, out[0][2])["unit_wt"], 3) == 167.205
+
+
+def test_dimension_chain_scale_and_user_z_sections():
+    from engine.catalog import load_catalog, lookup_profile
+    from engine.grid_geometry import dimension_chain_scale
+
+    # 5890 mm bays drawn 160 pt apart -> 0.0368 m per pt
+    texts = [(80.0 + 160.0 * i, 900.0, "5890") for i in range(6)]
+    m_per_pt, n = dimension_chain_scale(texts)
+    assert abs(m_per_pt - 5.89 / 160.0) < 1e-6 and n >= 3
+    cat = load_catalog()
+    z = lookup_profile(cat.records, "Z PURLINS 202/2.0")
+    assert z["profile"] == "Z 202x65x20x2.0" and round(z["unit_wt"], 4) == 5.8404
+
+
+# ---- Claude "Analyse Drawing" (Claude mocked: no network, no cost) ----
+
+_FAKE_ANALYSIS = {
+    "project_summary": "Portal frame shed, 6 frames.",
+    "sheets": [{"sheet": "p1", "title": "FRAME @ GRID (3 to 8)", "kind": "frame elevation", "scale": "1:100", "summary": "frames"}],
+    "frame_views": [{"title": "FRAME @ GRID (3 to 8)", "grid_lines": ["3", "4", "5", "6", "7", "8"], "frame_count": 6, "span_m": 47.1, "notes": ""}],
+    "members": [
+        {"member_type": "Rafter", "profile": "UB 610x229x140", "qty": 24, "length_m": 12.0, "location": "GL3-8", "basis": "4 per frame", "source": "p1", "confidence": "high"},
+        {"member_type": "Tie Beam", "profile": "CHS 140x4", "qty": 10, "length_m": 5.585, "location": "eaves", "basis": "plan", "source": "p2", "confidence": "medium"},
+    ],
+    "rules_and_notes": ["@1470 mm max purlin spacing"],
+    "questions": ["Purlin size?"],
+}
+
+
+class _FakeStream:
+    def __init__(self, msg):
+        self._msg = msg
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get_final_message(self):
+        return self._msg
+
+
+class _FakeClient:
+    def __init__(self, payload, stop="end_turn"):
+        import json as _j
+        from types import SimpleNamespace as NS
+
+        self.calls = []
+        msg = NS(
+            content=[NS(type="thinking", thinking=""), NS(type="text", text=_j.dumps(payload))],
+            stop_reason=stop,
+            stop_details=None,
+            model="claude-opus-5-5",
+            usage=NS(input_tokens=1000, output_tokens=500, cache_creation_input_tokens=0, cache_read_input_tokens=0),
+        )
+        outer = self
+
+        class _Msgs:
+            def stream(self, **kw):
+                outer.calls.append(kw)
+                return _FakeStream(msg)
+
+        self.messages = _Msgs()
+
+
+def _one_page_pdf(text="FRAME @ GRID (3 to 8)"):
+    import pymupdf as fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=2384, height=1684)  # A0
+    page.insert_text((200, 300), text, fontsize=12)
+    b = doc.tobytes()
+    doc.close()
+    return b
+
+
+def test_claude_analysis_request_shape_and_parsing():
+    from engine.claude_analysis import ANALYSIS_SCHEMA, analyse_drawings
+
+    fake = _FakeClient(_FAKE_ANALYSIS)
+    res = analyse_drawings([("set.pdf", _one_page_pdf())], client=fake)
+    kw = fake.calls[0]
+    assert kw["model"] == "claude-opus-5-5" and kw["thinking"] == {"type": "adaptive"}
+    assert kw["output_config"]["format"]["schema"] is ANALYSIS_SCHEMA and kw["output_config"]["effort"] == "high"
+    imgs = [b for b in kw["messages"][0]["content"] if b["type"] == "image"]
+    assert len(imgs) >= 4  # overview + close-up tiles of an A0 sheet
+    assert res["analysis"]["frame_views"][0]["frame_count"] == 6
+    assert res["usage"]["est_cost_usd"] == round(1000 * 4 / 1e6 + 500 * 20 / 1e6, 3)
+
+
+def test_claude_refusal_is_reported():
+    import pytest
+
+    from engine.claude_analysis import analyse_drawings
+
+    with pytest.raises(RuntimeError, match="declined"):
+        analyse_drawings([("set.pdf", _one_page_pdf())], client=_FakeClient(_FAKE_ANALYSIS, stop="refusal"))
+
+
+def test_claude_compare_and_gap_rows():
+    from engine.catalog import load_catalog
+    from engine.claude_analysis import claude_gap_rows, compare_with_engine, validate_analysis
+
+    cat = load_catalog()
+    a = validate_analysis(_FAKE_ANALYSIS)
+    engine_rows = [{"profile": "UB 610X229X140", "qty": 24, "length_m": 11.5, "member_mark": "Rafter", "drawing_ref": "x", "remarks": ""}]
+    cmp = {r["profile"]: r for r in compare_with_engine(engine_rows, a, cat.records)}
+    assert cmp["UB 610X229X140"]["status"] == "agree"
+    assert cmp["CHS 140x4"]["status"] == "Claude only"
+    gap = claude_gap_rows(engine_rows, a, cat.records)
+    assert [g["profile"] for g in gap] == ["CHS 140x4"] and "From Claude analysis" in gap[0]["remarks"]
+
+
+def test_analyse_drawing_api_job_flow(monkeypatch):
+    import time
+
+    import engine.claude_analysis as ca
+
+    monkeypatch.setattr(ca, "_make_client", lambda: _FakeClient(_FAKE_ANALYSIS))
+    client = TestClient(app)
+    r = client.post("/api/analyse-drawing", files={"files": ("set.pdf", _one_page_pdf(), "application/pdf")})
+    job = r.json()["job_id"]
+    for _ in range(100):
+        st = client.get(f"/api/analyse-drawing/{job}").json()
+        if st["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert st["status"] == "done", st
+    assert st["result"]["analysis"]["members"][1]["profile"] == "CHS 140x4"
+
+
+# ---- open-mto packaging: CLI and skill files ----
+
+def test_skill_copies_identical():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    a = open(os.path.join(root, "skills", "steel-mto", "SKILL.md"), encoding="utf-8").read()
+    b = open(os.path.join(root, ".claude", "skills", "steel-mto-takeoff", "SKILL.md"), encoding="utf-8").read()
+    assert a == b and a.startswith("---\nname: steel-mto-takeoff\n")
+
+
+def test_cli_inspect_takeoff_compare(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    import pymupdf as fitz
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pdf = tmp_path / "plan.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=1684, height=1191)
+    page.insert_text((1300, 1150), "SCALE 1:100", fontsize=8)
+    page.insert_text((200, 600), "ROOF FLOOR FRAMING LAYOUT", fontsize=10)
+    page.insert_text((300, 300), "UB 457x191x74", fontsize=8)
+    page.draw_line((250, 310), (450, 310))
+    doc.save(str(pdf))
+    doc.close()
+    cli = [sys.executable, os.path.join(root, "mto.py")]
+    r = subprocess.run(cli + ["inspect", str(pdf), "--json"], capture_output=True, text=True, check=True)
+    assert "UB 457X191X74" in json.loads(r.stdout)["sheets"][0]["section_labels"]
+    out = tmp_path / "mto.xlsx"
+    subprocess.run(cli + ["takeoff", str(pdf), "--out", str(out)], capture_output=True, text=True, check=True)
+    assert out.exists() and (tmp_path / "mto.json").exists()
+    r = subprocess.run(cli + ["compare", str(tmp_path / "mto.json"), str(tmp_path / "mto.json")], capture_output=True, text=True, check=True)
+    assert "100.0% matched by profile" in r.stdout
+    r = subprocess.run(cli + ["schema"], capture_output=True, text=True, check=True)
+    assert json.loads(r.stdout)["required"][0] == "project_summary"
