@@ -15,6 +15,10 @@ asks for a steel take-off, follow **`skills/steel-mto/SKILL.md`** step by step. 
 6. Cross-check the engine vs review table, fix, re-run, then report honestly
    (CHECK / ASSUMED rows, open questions).
 
+Ask the user every decision as a **multiple-choice question** (pop-up if your tool has one, otherwise
+numbered options). Comparing with a finished MTO is **optional**: never ask for one before the take-off
+is done.
+
 The estimator's measuring rules are in **`docs/RULES.md`** and always win.
 
 ## Working on the code

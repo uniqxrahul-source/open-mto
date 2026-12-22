@@ -13,6 +13,17 @@ out/
 *.pdf
 *.xls
 *.xlsx
+*.csv
+*.png
+*.jpg
+*.jpeg
+*_sheets.txt
+*.DXF
+*.DWG
+*.PDF
+# results (mto.json, review.json ...) hold job data; only the section database is shared
+*.json
+!data/*.json
 !tests/fixtures/**
 private_fingerprints.txt
 .env

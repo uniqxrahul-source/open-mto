@@ -1,4 +1,4 @@
-"""Programmatic, brand-neutral clean 693-style Excel MTO exporter (zero company headers or private columns)."""
+"""Programmatic, brand-neutral Excel MTO exporter (zero company headers or private columns)."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def build_clean_mto_excel(
     conn_plate_pct: float = 0.0,
 ) -> bytes:
     """
-    Generate a clean, brand-neutral multi-sheet MTO workbook matching 693 estimation depth:
+    Generate a clean, brand-neutral multi-sheet MTO workbook:
     - Sheet 'MTO': Drawing/Grid Item + Role + Profile + Category + Dimensions + Cut Length
                    + Unit Wt (with live parametric formulas) + Surface Area + Profile/Category summaries
     - Sheet 'Deck & Anchor Bolts': Net decking + Anchor Bolts (when present)

@@ -4,6 +4,14 @@ These are the measuring and counting rules the engine and the agent workflow fol
 from a practising steel estimator's own take-offs and corrections. When a case is not covered
 here, **propose a basis and ask the user** - never guess silently.
 
+## Before the take-off: check the drawings against each other
+Compare the plans, frame sections, elevations and written dimensions **before measuring**. If they
+disagree on a **column position, a level or a roof slope**, stop and **ask the user which one to
+use**. Start the MTO only after the answer, and write the choice in the remarks. Show both values
+and the likely effect on the steel with each question.
+*Decided by the estimator, Dec 2026: these conflicts change many members at once, so a CHECK remark
+after the take-off is too late.*
+
 ## 1. Scope
 - Steel (PEB / hot-rolled / built-up / cold-formed) members only. Leave out all concrete:
   RCC columns, beams, slabs, footings, piles, rebar, RC steps. Keep RCC notes out of the remarks.
@@ -40,8 +48,15 @@ here, **propose a basis and ask the user** - never guess silently.
     are best), then measure.
 
 ## 4. Connection items (per joint)
-Count connection plates per joint, times the number of such joints in the building (from the
-detail callouts on the elevations / plans, times the frames each view represents).
+**Count connections by joint, never by percentage.** Do not add a percentage allowance (such as
+"connection plates 12 %") to the steel weight. Take every plate, stiffener, rib and cleat from the
+connection details, times the number of joints. If a size or thickness is not on the drawing, scale
+or assume it and mark the row **CHECK** or **ASSUMED**.
+*Decided by the estimator, Dec 2026: a percentage is only a quick human assumption, and it counts
+plates twice when the end plates are already listed.*
+
+Number of joints: from the detail callouts on the elevations / plans, times the frames each view
+represents.
 House defaults when the detail gives no quantity:
 
 | Item | Per joint |

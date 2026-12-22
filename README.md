@@ -24,8 +24,8 @@ No website, no account, no extra service: it uses the AI plan you already have.
 
 - A and B are the jobs the engine was **developed on**, so expect less on a new drawing.
 - C was not tuned: repeated labels are counted twice, which is why the total is far too high.
-- The full workflow (engine **plus** agent review) has not been measured yet. If you test it on a
-  job with a finished MTO, please share the `compare` result in an issue - numbers only, no drawings.
+- The full workflow (engine **plus** agent review) has not been measured yet. Sharing a
+  `compare` result in an issue is welcome but optional - numbers only, no drawings or job names.
 
 Always check the rows marked CHECK / ASSUMED before you use a result.
 
@@ -57,7 +57,9 @@ The agent follows `AGENTS.md` and `skills/steel-mto/SKILL.md`:
 **light** mode looks at few images (good for free / limited AI plans); **full** mode looks at every
 sheet and close-up.
 
-If you have your own finished MTO for the same job, ask the agent to compare:
+When the agent needs a decision, it asks you a multiple-choice question.
+
+**Optional:** if you have your own finished MTO for the same job, you can ask the agent to compare:
 `python mto.py compare mto.json your_mto.xlsx`.
 
 ## The command-line tool on its own

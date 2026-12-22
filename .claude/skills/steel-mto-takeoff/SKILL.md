@@ -17,6 +17,21 @@ Read `docs/RULES.md` before you start. Those are the estimator's rules; they win
   close-ups only where the inspect step shows a problem. Aim for at most ~10 images in total.
 - **full**: look at every overview and every close-up tile, check every sheet.
 
+## Asking the user - always multiple choice
+
+Whenever you need a decision, ask it as a **multiple-choice question**, not as open text:
+- Use your tool's pop-up question feature if it has one (Claude Code: `AskUserQuestion`; other agents:
+  their own equivalent). If there is none, write numbered options in the chat so the user can answer
+  with one number.
+- Give 2 to 4 short options, your recommended one first and marked "(Recommended)". The user must
+  always be able to type another answer.
+- Say in the question what you found, on which sheet, both values, and the likely effect on the steel.
+- Group related questions (up to 4 at a time). Do not ask what the drawings or `docs/RULES.md` already
+  answer.
+- **Before measuring**, compare the drawings as `docs/RULES.md` says ("Before the take-off"). If a column
+  position, level or roof slope disagrees, ask and wait for the answer.
+- Smaller doubts do not stop the work: assume, mark the row CHECK or ASSUMED, and list it in the report.
+
 ## Workflow
 
 1. **Set up and collect.** If `pip install -r requirements.txt` has not been run, set up a virtual
@@ -57,7 +72,15 @@ Read `docs/RULES.md` before you start. Those are the estimator's rules; they win
    your open questions, and what you could not read. Never claim an exact match; say what you
    checked and what you did not.
 
-If the user has a finished MTO for the same job: `python mto.py compare mto.json their_mto.xlsx`.
+## Optional: compare with a finished MTO
+
+This is **optional**. The take-off is complete without it.
+- Do not ask for a finished MTO before or during the take-off, and never wait for one.
+- After the report you may offer it **once**, as a multiple-choice question: "No, finish here
+  (Recommended)" / "Yes, compare with my finished MTO". If the user says no or does not answer, stop there.
+- If yes: `python mto.py compare mto.json their_mto.xlsx`. It runs on the user's PC.
+- If the user gives a finished MTO early, do not open it until your own Excel is done; otherwise the
+  comparison proves nothing.
 
 ## Do not
 - Do not merge different members into long runs or multiply frames x bays when bays differ.

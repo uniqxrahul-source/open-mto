@@ -66,7 +66,7 @@ def default_assumptions() -> dict[str, Any]:
         "apply_conn_deductions": True,
         "exclude_conditional": True,
         # Hollow sections drawn ONLY on a side/end wall elevation (wall sub-framing that no
-        # plan, schedule or frame elevation shows) are left out - user decision 2026-12-16 (job 693).
+        # plan, schedule or frame elevation shows) are left out (see docs/RULES.md, Scope).
         "include_wall_only_hollow": False,
     }
 
@@ -1751,7 +1751,7 @@ def _run_workflow_on_contexts(
         }
     )
 
-    # Sort cleanly by layout order + TYPE_ORDER (exact 693 presentation)
+    # Sort cleanly by layout order + TYPE_ORDER (see docs/RULES.md, Output)
     def _sort_key(row: dict[str, Any]) -> tuple[int, int, str]:
         m_lay = re.search(r"\((\d+)\)", row["drawing_ref"])
         lay_num = int(m_lay.group(1)) if m_lay else 0
