@@ -47,6 +47,7 @@ button:hover{border-color:var(--accent)}
   <p class="mute" id="basis"></p>
   <label for="mode">Colour by</label>
   <select id="mode"><option value="t">Member type</option><option value="st">MTO status</option><option value="ap">Position</option></select>
+  <div style="display:flex;gap:6px;margin:8px 0"><button id="all">Tick all</button><button id="none">Untick all</button></div>
   <div id="legend" style="margin-top:8px"></div>
   <h2><label for="find">Find a section</label></h2>
   <input id="find" type="search" placeholder="e.g. UB 457" autocomplete="off">
@@ -65,10 +66,10 @@ button:hover{border-color:var(--accent)}
 const D=/*DATA*/null, $=id=>document.getElementById(id), T=THREE;
 const el=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e};
 const t1=kg=>(kg/1000).toFixed(2)+' t';
-const PAL=['#1f6f8b','#c2543d','#4b8b3b','#8a5a9e','#c98a1b','#3c5fa8','#2a9d8f','#a0436b','#6b7a30','#8c5a3c','#5b6770','#d17a5c'];
+const PAL=['#4b8b3b','#2a9d8f','#6b7a30','#8c5a3c','#d17a5c','#b03a8c','#3f8fd0','#94a51f','#6a4fc4','#c7663a','#4d7a6a','#9c6b1e'];
 const FIX={'Column':'#1f6f8b','Rafter':'#c2543d','Beam':'#3c5fa8','Purlin':'#c98a1b','Bracing Rod':'#8a5a9e','Sag Rod':'#5b6770','Base Plate':'#2b3a44','Haunch':'#a0436b'};
 const types=[...new Set(D.members.map(m=>m.t))];let pi=0;
-const typeCol={};types.forEach(t=>{typeCol[t]=FIX[t]||PAL.filter(c=>!Object.values(FIX).includes(c))[pi++%4]});
+const typeCol={};types.forEach(t=>{typeCol[t]=FIX[t]||PAL[pi++%PAL.length]});
 const MODES={
   t:{key:m=>m.t,col:k=>typeCol[k],name:k=>k},
   st:{key:m=>m.st,col:k=>({ok:'#4b7f95',check:'#e07b1a',review:'#8a4fb0',extra:'#d02c2c'})[k],name:k=>({ok:'Read from the drawings',check:'CHECK / ASSUMED row',review:'Found by the AI review only',extra:'Not in the MTO'})[k]},
@@ -81,7 +82,7 @@ $('pct').textContent=pc.toFixed(1)+'% of the steel is shown';
 $('tons').textContent=t1(D.shown_kg)+' of '+t1(D.total_kg)+' in the MTO';
 $('fill').style.width=pc+'%';
 const ap=D.members.filter(m=>m.ap).length;
-$('basis').textContent=D.members.length+' members, '+ap+' of them at an approximate position. For checking only: sections are simplified and joints are not detailed.';
+$('basis').textContent=D.members.length+' members, '+ap+' of them at an approximate position. For checking only: sections and joints are simplified, bolts and welds are not shown.';
 function table(rows,head){const t=el('table'),h=el('tr');head.forEach(x=>h.append(el('th',x)));t.append(h);rows.forEach(r=>{const tr=el('tr');r.forEach(x=>tr.append(el('td',x)));t.append(tr)});return t}
 $('missing').append(D.missing.length?table(D.missing.map(m=>[m.type+', '+m.profile,m.qty+' of '+m.of,t1(m.kg)]),['Member','Pieces','Weight']):el('p','Everything in the MTO is shown.','mute'));
 if(D.over.length){$('over').append(el('h2','More here than in the MTO'),table(D.over.map(m=>[m.type+', '+m.profile,m.n+' shown, MTO '+m.of]),['Member','Pieces']))}
@@ -94,23 +95,27 @@ const sun=new T.DirectionalLight('#ffffff',1.6);sun.position.set(-40,80,-30);sce
 const cam=new T.PerspectiveCamera(38,1,.1,3000);
 const V=a=>new T.Vector3(a[0],a[1],a[2]);
 
-function outline(q){const h=Math.max(q.h,.03),w=Math.max(q.w,.012),H=h/2,W=w/2,f=Math.max(.012,h*.05),b=Math.max(.008,w*.05),s=new T.Shape();
+function outline(q){const h=Math.max(q.h,.005),w=Math.max(q.w,.005),H=h/2,W=w/2,f=Math.max(.012,h*.05),b=Math.max(.008,w*.05),s=new T.Shape();
   const P=pts=>{pts.forEach((p,i)=>i?s.lineTo(p[0],p[1]):s.moveTo(p[0],p[1]));s.closePath()};
   if(q.s=='I')P([[-W,-H],[W,-H],[W,-H+f],[b,-H+f],[b,H-f],[W,H-f],[W,H],[-W,H],[-W,H-f],[-b,H-f],[-b,-H+f],[-W,-H+f]]);
   else if(q.s=='T')P([[-W,H],[-W,H-f],[-b,H-f],[-b,-H],[b,-H],[b,H-f],[W,H-f],[W,H]]);
   else if(q.s=='C')P([[-W,-H],[W,-H],[W,-H+f],[-W+f,-H+f],[-W+f,H-f],[W,H-f],[W,H],[-W,H]]);
   else if(q.s=='L')P([[-W,-H],[W,-H],[W,-H+f],[-W+f,-H+f],[-W+f,H],[-W,H]]);
   else if(q.s=='Z')P([[-f/2,-H],[w,-H],[w,-H+f],[f/2,-H+f],[f/2,H],[-w,H],[-w,H-f],[-f/2,H-f]]);
-  else if(q.s=='O')s.absarc(0,0,Math.max(q.h/2,.02),0,Math.PI*2);
+  else if(q.s=='O')s.absarc(0,0,Math.max(q.h/2,.005),0,Math.PI*2);
   else P([[-W,-H],[W,-H],[W,H],[-W,H]]);
   return s}
-const groups={};D.members.forEach((m,i)=>(groups[m.p]=groups[m.p]||[]).push(i));
+const groups={};D.members.forEach((m,i)=>{const k=m.p+'|'+(m.k||'');(groups[k]=groups[k]||[]).push(i)});
 const meshes=[],box=new T.Box3(),M=new T.Matrix4(),zero=new T.Matrix4().makeScale(0,0,0);
 for(const p in groups){
-  const g=new T.ExtrudeGeometry(outline(D.shapes[p]),{depth:1,bevelEnabled:false,curveSegments:4});
+  const [sec,kind]=p.split('|'),q=D.shapes[sec],g=new T.ExtrudeGeometry(outline(q),{depth:1,bevelEnabled:false,curveSegments:4});
+  if(kind=='haunch'){ // cut from the section: hangs under the rafter, flange down, runs out to nothing
+    const v=g.attributes.position;for(let i=0;i<v.count;i++)v.setY(i,-(v.getY(i)+q.h/2)*(1-.96*v.getZ(i)));
+    const o=g.attributes.position.array;for(let i=0;i<o.length;i+=9)for(let j=0;j<3;j++){const t=o[i+3+j];o[i+3+j]=o[i+6+j];o[i+6+j]=t}
+    g.computeVertexNormals()}
   const me=new T.InstancedMesh(g,new T.MeshLambertMaterial({color:'#ffffff'}),groups[p].length);me.ids=groups[p];me.mats=[];
   me.ids.forEach((id,k)=>{const m=D.members[id],a=V(m.a),b=V(m.b),d=b.clone().sub(a),L=Math.max(d.length(),.01);d.divideScalar(L);box.expandByPoint(a).expandByPoint(b);
-    const up=Math.abs(d.y)>.9?new T.Vector3(1,0,0):new T.Vector3(0,1,0);
+    const up=m.u?V(m.u):Math.abs(d.y)>.9?new T.Vector3(1,0,0):new T.Vector3(0,1,0);
     const x=new T.Vector3().crossVectors(up,d).normalize(),y=new T.Vector3().crossVectors(d,x);
     M.makeBasis(x,y,d.multiplyScalar(L)).setPosition(a);me.mats.push(M.clone());me.setMatrixAt(k,M)});
   me.frustumCulled=false;scene.add(me);meshes.push(me)}
@@ -122,7 +127,7 @@ const c0=box.getCenter(new T.Vector3()),size=box.getSize(new T.Vector3()),span=M
 const lm=new T.LineBasicMaterial({color:'#93a2ac'});
 function gline(a,b){scene.add(new T.Line(new T.BufferGeometry().setFromPoints([a,b]),lm))}
 function tag(txt,pos){const c=document.createElement('canvas');c.width=c.height=96;const g=c.getContext('2d');g.fillStyle='#fff';g.strokeStyle='#5d6b77';g.lineWidth=5;g.beginPath();g.arc(48,48,42,0,7);g.fill();g.stroke();g.fillStyle='#1d2730';g.font='600 44px Segoe UI,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(txt,48,51);
-  const s=new T.Sprite(new T.SpriteMaterial({map:new T.CanvasTexture(c),depthTest:false}));s.position.copy(pos);s.scale.setScalar(span*.024);scene.add(s)}
+  const s=new T.Sprite(new T.SpriteMaterial({map:new T.CanvasTexture(c),depthTest:true}));s.position.copy(pos);s.scale.setScalar(span*.024);scene.add(s)}
 nums.forEach(([n,z])=>{gline(new T.Vector3(box.min.x-pad,0,z),new T.Vector3(box.max.x+pad*.3,0,z));tag(n,new T.Vector3(box.min.x-pad*1.5,0,z))});
 lets.forEach(([n,x])=>{gline(new T.Vector3(x,0,box.min.z-pad),new T.Vector3(x,0,box.max.z+pad*.3));tag(n,new T.Vector3(x,0,box.min.z-pad*1.5))});
 
@@ -135,6 +140,7 @@ function paint(){const q=$('find').value.toUpperCase().replace(/\s+/g,''),k=MODE
 function legend(){const k=MODES[mode],n={};D.members.forEach(m=>{const x=k.key(m);n[x]=(n[x]||0)+1});const L=$('legend');L.replaceChildren();
   Object.keys(n).forEach(x=>{const r=el('label',null,'row'),i=el('input');i.type='checkbox';i.checked=!hidden.has(x);i.onchange=()=>{i.checked?hidden.delete(x):hidden.add(x);paint()};
     const s=el('span',null,'sw');s.style.background=k.col(x);r.append(i,s,el('span',k.name(x)),el('span',n[x]));L.append(r)})}
+$('all').onclick=()=>{hidden.clear();legend();paint()};$('none').onclick=()=>{D.members.forEach(m=>hidden.add(MODES[mode].key(m)));legend();paint()};
 $('mode').onchange=e=>{mode=e.target.value;hidden.clear();legend();paint()};$('find').oninput=paint;$('clear').onclick=()=>{$('find').value='';paint()};
 
 const target=c0.clone();let th=-2.35,ph=1.05,dist=span*1.75;

@@ -71,7 +71,10 @@ browser. Turn it, hide member types, search a section, or click a member to see 
 - It always says how much steel is **not** shown and lists it with its tonnes.
 - DXF drawings place most of the main steel automatically. For PDFs the agent usually has to place
   the frames from the sheets.
-- It is for checking the take-off by eye. Sections are simplified and joints are not detailed.
+- Struts, haunches, joint plates and stairs are hung on the main steel where the drawing has a label, a
+  detail callout or a step number for them. Their exact spot follows a rule, so they are marked approximate.
+- It is for checking the take-off by eye, not for fabrication: sections and joints are simplified, bolts and
+  welds are not shown.
 
 ## The command-line tool on its own
 ```

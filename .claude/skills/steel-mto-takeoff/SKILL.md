@@ -88,6 +88,8 @@ Do this when the user asks for a 3D view. After the report you may offer it once
 1. `python mto.py view3d mto.json --out model.html` - one HTML file that opens offline in any browser.
    It shows the members the engine could locate and lists, with tonnes, what it could not.
    The result must come from `takeoff` of this version (older `mto.json` files hold no positions).
+   Struts, haunches, joint plates and stairs are placed by rule from their labels, detail callouts and step
+   numbers, once the frames are known; look at a few joints up close.
 2. Read the "Not shown" list. For the heavy items, find their position **on the drawings** and write
    `placements.json` (format: `python mto.py view3d --example`), then run again with
    `--placements placements.json`.

@@ -755,6 +755,60 @@ def test_positions_follow_grid_lines_a_bent_frame_and_the_column_tops():
     assert abs(w["a"][1] + beam / 2.0 - 5.7) < 0.002 and w["approx"]  # level with the placed column, not 0.6 m above it
 
 
+def test_haunches_and_plates_hang_on_the_joint_their_callout_points_to():
+    from engine.positions import locate_members
+
+    records = load_catalog().records
+    rows, ctxs = _tiny_building()
+    # DETAIL 'A' is called up once, at the grid A end of the frame drawn for grids 1 to 3
+    ctxs[1]["texts"] += [(1.0, 205.0, "DETAIL 'A'"), (8.0, 197.5, "FRAME @ GRID (1 TO 3)")]
+    view = {"on": "haunch", "view": "FRAME @ GRID (1 TO 3) [E]"}
+    rows += [
+        {**rows[4], "member_mark": "Haunch", "profile": "1/2 UB 457x191x67", "qty": 6, "length_m": 1.0, "at": view},
+        {**rows[4], "member_mark": "End Plate", "profile": "PL 20x200", "qty": 3, "length_m": 0.8, "at": {"on": "joint", "detail": "A"}},
+        {**rows[4], "member_mark": "Column Stiffener", "profile": "PL 10x90", "qty": 4, "length_m": 0.18, "at": {"on": "joint", "detail": "A"}},
+        {**rows[4], "member_mark": "End Plate", "profile": "PL 25x200", "qty": 3, "length_m": 0.8, "at": {"on": "joint", "detail": "B"}},
+    ]
+    model = locate_members(rows, ctxs, records)
+    got = {i: [m for m in model["members"] if m["row"] == i] for i in range(5, 9)}
+    raf = next(m for m in model["members"] if m["row"] == 1)
+    under = raf["a"][1] - lookup_profile(records, "UB 457x191x67")["H_mm"] / 2000.0
+    assert len(got[5]) == 6 and all(m["k"] == "haunch" and m["approx"] for m in got[5])
+    assert abs(got[5][0]["a"][1] - under) < 0.002 and abs(got[5][0]["b"][0] - 1.0) < 0.01  # starts at the column, 1 m long
+    assert [(round(m["a"][0], 2), m["a"][2]) for m in got[6]] == [(0.01, 0.0), (0.01, 8.0), (0.01, 16.0)]
+    assert all(abs(m["a"][1] - m["b"][1] - 0.8) < 0.002 and m["u"] == [1.0, 0.0, 0.0] for m in got[6])
+    # a stiffener needs a column: only grid 1 has one at A (4 pieces); detail B has no callout, so it is not placed
+    assert len(got[7]) == 4 and {m["a"][2] > 0 for m in got[7]} == {True, False}
+    assert got[8] == []
+
+
+def test_struts_need_their_own_double_line_and_label():
+    from engine.positions_details import drawn_struts
+
+    segs = [(0.0, 0.0, 0.0, 8.0, 8.0, "S"), (0.1, 0.0, 0.1, 8.0, 8.0, "S"), (5.0, 0.0, 5.0, 8.0, 8.0, "S"), (5.1, 0.0, 5.1, 8.0, 8.0, "S"), (9.0, 0.0, 9.0, 8.0, 8.0, "S")]
+    ctx = {"unit_to_m": 1.0, "struct_segs": segs, "texts": [(0.3, 4.0, "TUB 120X120X8"), (0.4, 6.0, "TUB 120X120X8"), (9.2, 4.0, "TUB 120X120X8"), (5.3, 4.0, "SHS 100X100X5")]}
+    assert drawn_struts(ctx, "SHS 120X120X8", 0.12) == [(0.05, 0.0, 0.05, 8.0)]
+
+
+def test_stairs_follow_the_numbered_steps_of_the_floor_plan():
+    from engine.positions_details import place_stair, stair_flights, step_chains
+
+    # 10 steps along +x, a landing of 1.2 m, then 6 more; a grid bubble "02" far away is not a step
+    xs = [0.3 * i for i in range(10)] + [2.7 + 1.2 + 0.3 * i for i in range(6)]
+    pts = [(i + 1, x + 0.05, 0.5) for i, x in enumerate(xs)] + [(2, 40.0, 40.0)]
+    lines = [(x, 0.0, x, 1.5) for x in xs]
+    (chain,) = step_chains(pts)
+    flights = stair_flights(chain, lines)
+    assert [(f["steps"][0], f["steps"][-1]) for f in flights] == [(1, 10), (11, 16)]
+    want = [(0, "Tread Plate", 0.005, 1.5, 16), (1, "Stringer", 0.26, 3.0, 4), (2, "Stringer", 0.15, 1.5, 2), (3, "Stringer", 0.25, 1.5, 1)]
+    got = place_stair(flights, 16, 0.0, 3.2, want)
+    treads = [g for g in got if g[0] == 0]
+    assert len(treads) == 16 and abs(treads[0][1][1] - 0.2) < 1e-6 and abs(treads[-1][1][1] - 3.2) < 1e-6
+    assert [sum(g[0] == r for g in got) for r in (1, 2, 3)] == [4, 2, 1]
+    post = next(g for g in got if g[0] == 3)
+    assert abs(post[1][0] - 3.3) < 1e-6 and post[1][1] == 0.0 and abs(post[2][1] - 1.95) < 1e-6  # under the landing
+
+
 def test_view3d_reports_what_is_not_shown_and_takes_agent_placements(tmp_path):
     import json
     import subprocess

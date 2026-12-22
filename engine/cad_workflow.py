@@ -1242,6 +1242,7 @@ def _run_workflow_on_contexts(
                             "qty": max(1, mult_v),
                             "length_m": round(hl, 3),
                             "remarks": f"Haunch label group x {max(1, mult_v)} frame(s); length {'from ' + format(hl * 1000, '.0f') + ' dimension' if hl != 1.05 else '1.05 m ASSUMED'}",
+                            "at": {"on": "haunch", "view": sub_title},
                         }
                     )
         all_mto_rows.extend(span_rows)
@@ -1292,6 +1293,7 @@ def _run_workflow_on_contexts(
                         "remarks": f"{n_frames} frame(s) x {per_frame} haunches (2 eaves"
                         + (" + 2 apex" if per_frame == 4 else "")
                         + ") from 'HAUNCH CUT OFF FROM' callout; length 1.05m ASSUMED - measure on connection detail",
+                        "at": {"on": "haunch", "view": sub_title},
                     }
                 )
                 elev_rows_added += 1
@@ -1511,6 +1513,7 @@ def _run_workflow_on_contexts(
                             "qty": runs["cleats"],
                             "length_m": round(float(cl) / 1000.0, 3),
                             "remarks": f"Purlin cleat {thk} mm ({'from detail' if m_thk else 'thk ASSUMED'}): {runs['lines']} purlin lines x frames = {runs['cleats']}; size {int(cw)}x{int(cl)} ASSUMED (detail has no dims) - CHECK",
+                            "at": {"on": "purlin cleat"},
                         }
                     )
                 # Sag rods: user rule - one sag-rod line per bay (mid-span) unless drawn; one rod per
@@ -1590,6 +1593,7 @@ def _run_workflow_on_contexts(
                     "qty": cnt,
                     "length_m": base_l,
                     "remarks": rem,
+                    **({"at": {"sheet": lay, "on": "strut"}} if role == "Strut" else {}),
                 }
             )
 
@@ -1699,6 +1703,7 @@ def _run_workflow_on_contexts(
                     "qty": cnt * stair_mult,
                     "length_m": avg_l,
                     "remarks": f"{stair_mult} stair unit(s) x {cnt}" + (f" ({tread_cnt} numbered steps)" if role == "Tread Clip" else ""),
+                    "at": {"on": "stair", "units": stair_mult},
                 }
             )
             stair_items_added += 1
@@ -1777,6 +1782,7 @@ def _run_workflow_on_contexts(
                     "qty": cnt,
                     "length_m": round(det_lens.get((letter, canon, role), 0.45), 3),
                     "remarks": det_rem.get((letter, canon, role), ""),
+                    "at": {"on": "joint", "detail": letter},
                 }
             )
             det_items_added += 1

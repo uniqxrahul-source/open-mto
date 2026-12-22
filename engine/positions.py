@@ -21,6 +21,7 @@ from typing import Any
 
 from engine.catalog import lookup_profile
 from engine.grid_geometry import detect_grids
+from engine.positions_details import PER_COLUMN, callout_joints, drawn_struts, find_joints, joint_plates, place_stair, stair_flights, step_chains
 
 Point = tuple[float, float, float]
 
@@ -356,8 +357,8 @@ def locate_members(
     members: list[dict[str, Any]] = []
     depth = [_depth(r["profile"], records) for r in rows]
 
-    def add(i: int, r: dict[str, Any], on: str, a: Point, b: Point, approx: bool = False) -> None:
-        members.append({"row": i, "type": r["member_mark"], "on": on, "h": depth[i], "a": a, "b": b, "approx": approx, "source": r["drawing_ref"]})
+    def add(i: int, r: dict[str, Any], on: str, a: Point, b: Point, approx: bool = False, **shape: Any) -> None:
+        members.append({**shape, "row": i, "type": r["member_mark"], "on": on, "h": depth[i], "a": a, "b": b, "approx": approx, "source": r["drawing_ref"]})
 
     # --- plan sheets: drawing point -> (x, z)
     plans: dict[str, Any] = {}
@@ -377,7 +378,7 @@ def locate_members(
                 if not grid["let"] and sheet == grid["sheet"] and num_c == grid["axis"]:
                     # no readable letters: the roof's own left edge is x = 0 (only this sheet can be placed)
                     z0, zs = grid["zero"]
-                    all_x = [s[let_c] * u for _, _, at in raw if at and at["sheet"] == sheet for s in at.get("segs", [])]
+                    all_x = [s[let_c] * u for _, _, at in raw if at and at.get("sheet") == sheet for s in at.get("segs", [])]
                     x0 = min(all_x) if all_x else 0.0
                     plans[sheet] = lambda p, n=num_c, k=let_c: (p[k] * u - x0, zs * (p[n] * u - z0))
                     break
@@ -461,7 +462,9 @@ def locate_members(
                 near_z = min(zs, key=lambda v: abs(v - z), default=None)
                 if near_z is not None and abs(near_z - z) <= 1.6:
                     x, z, snap = gx, near_z, True
+            shape = {}
             if r["member_mark"] == "Column" and at.get("beside"):
+                shape = {"u": (0.0, 0.0, 1.0)}  # its web runs along the wall, like the portal beam
                 # the portal column of a compound mark stands along the wall, at the end of its portal beam
                 ends = [(abs(w["wall"] - x), abs(e[2] - z), e[2], o[2]) for w in walls for e, o in ((w["a"], w["b"]), (w["b"], w["a"])) if abs(e[2] - z) <= 1.2]
                 if ends:
@@ -477,7 +480,7 @@ def locate_members(
             length = float(r["length_m"])
             ft = drawn_columns.at(r["profile"], x, length)
             foot, top = ft or (foot_all, foot_all + length)
-            add(i, r, "ground", (x, foot, z), (x, top, z), not snap or not ft)
+            add(i, r, "ground", (x, foot, z), (x, top, z), not snap or not ft, **shape)
 
     # a wall beam drawn level with the column tops stays level with the placed columns, also when the wall
     # elevation and the frame elevation write different column heights
@@ -536,7 +539,11 @@ def locate_members(
             side = 0.08 * done[k]  # double rods lie next to each other
             done[k] += 1
             a, b = (x0 + side, h0[0] + lift, z0), (x1 + side, h1[0] + lift, z1)
-            add(i, r, "roof", a, b, spread or h0[1] or h1[1])
+            shape = {}
+            if r["member_mark"] == "Purlin":  # stands square to the roof slope
+                s0, s1 = roof.at(x0 - 0.4, z0) or h0, roof.at(x0 + 0.4, z0) or h0
+                shape = {"u": (-(s1[0] - s0[0]) / 0.8, 1.0, 0.0)}
+            add(i, r, "roof", a, b, spread or h0[1] or h1[1], **shape)
             if r["member_mark"] == "Purlin":
                 purlins[(round(min(z0, z1), 1), round(max(z0, z1), 1))].append((a, b))
 
@@ -553,6 +560,8 @@ def locate_members(
             spots.remove(s)
             add(i, r, "roof", s[0], s[1], True)
 
+    _place_details(raw, ctxs, grid, records, members, depth, roof, plan_xz, floor_y, add)
+
     # never show more pieces than the take-off counted
     seen: dict[int, int] = defaultdict(int)
     kept = []
@@ -561,8 +570,103 @@ def locate_members(
         if seen[m["row"]] <= int(rows[m["row"]]["qty"]):
             for k in ("on", "h", "frame", "wall", "flush"):
                 m.pop(k, None)
+            if "u" in m:
+                m["u"] = [round(v, 3) for v in m["u"]]
             kept.append({**m, "a": [round(v, 3) for v in m["a"]], "b": [round(v, 3) for v in m["b"]]})
     return {
         "grids": {"numbered": [[k, v] for k, v in grid["num"].items()], "lettered": [[k, v] for k, v in grid["let"].items()]},
         "members": kept,
     }
+
+
+def _place_details(raw, ctxs, grid, records, members, depth, roof, plan_xz, floor_y, add) -> None:
+    """Struts, haunches, joint plates, purlin cleats and stairs (see `engine/positions_details.py`).
+    All of it rests on a rule for the exact spot, so it is marked approximate."""
+    by_sheet = {c["layout"]: c for c in ctxs}
+    kinds: dict[str, list[tuple[int, dict[str, Any], dict[str, Any]]]] = defaultdict(list)
+    for i, r, at in raw:
+        if at:
+            kinds[at["on"]].append((i, r, at))
+
+    for i, r, at in kinds["strut"]:
+        xz = plan_xz(at["sheet"])
+        for s in drawn_struts(by_sheet[at["sheet"]], r["profile"], depth[i]) if xz else []:
+            (x0, z0), (x1, z1) = xz(s[:2]), xz(s[2:])
+            h0, h1 = roof.at(x0, z0), roof.at(x1, z1)
+            if h0 and h1:
+                add(i, r, "roof", (x0, h0[0] - depth[i], z0), (x1, h1[0] - depth[i], z1), True)
+
+    joints = find_joints(members)
+    haunch: dict[int, float] = {}
+    for i, r, at in kinds["haunch"]:
+        planes = [grid["num"][f] for f in _title_grids(at["view"]) if f in grid["num"]]
+        for j in joints:
+            if j["wall"] or not any(abs(j["plane"] - p) < 0.01 for p in planes):
+                continue
+            length = float(r["length_m"])
+            a = (j["p"][0], j["p"][1] - j["h"] / 2.0, j["p"][2])
+            haunch[id(j)] = length
+            add(i, r, "joint", a, tuple(a[k] + j["d"][k] * length for k in range(3)), True, k="haunch")
+
+    if kinds["joint"]:
+        spots = callout_joints(ctxs, grid, joints, _levels, _grid_rows, _title_grids)
+        used: dict[tuple[str, int], int] = defaultdict(int)
+        for i, r, at in kinds["joint"]:
+            js = spots.get(at["detail"], [])
+            if r["member_mark"] in PER_COLUMN:
+                one = {}
+                for j in js:
+                    if j["col"] is not None:
+                        one.setdefault((round(j["col"]["a"][0], 1), round(j["col"]["a"][2], 1)), j)
+                js = list(one.values())
+            per = max(1, round(int(r["qty"]) / len(js))) if js else 0
+            for j in js:
+                done = used[(r["member_mark"], id(j))]
+                for a, b, u in joint_plates(r["member_mark"], r["profile"], float(r["length_m"]), done + per, j, haunch.get(id(j), 0.0))[done:]:
+                    add(i, r, "joint", a, b, True, u=u)
+                used[(r["member_mark"], id(j))] += per
+
+    for i, r, _ in kinds["purlin cleat"]:
+        seen = set()
+        for m in [m for m in members if m["type"] == "Purlin"]:
+            for e in (m["a"], m["b"]):
+                on = roof.at(e[0], e[2])
+                k = (round(e[0], 1), round(e[2], 1))
+                if k in seen or not on or on[1]:
+                    continue
+                seen.add(k)
+                y = e[1] - m["h"] / 2.0
+                add(i, r, "joint", (e[0] + 0.01, y, e[2]), (e[0] + 0.01, y + float(r["length_m"]), e[2]), True, u=(1.0, 0.0, 0.0))
+
+    if kinds["stair"] and floor_y is not None:
+        _place_stairs(kinds["stair"], ctxs, depth, plan_xz, floor_y, add)
+
+
+def _place_stairs(rows, ctxs, depth, plan_xz, floor_y, add) -> None:
+    """Stairs stand where a floor plan shows their numbered steps; heights rise evenly from the ground
+    floor level to the floor."""
+    ground = [
+        float(m.group(1))
+        for c in ctxs for q in c["texts"]
+        for m in [re.search(r"(?:GROUND|F\.?F\.?L)[^+]{0,20}\+\s*(0?\.\d+)", q[2].upper())]
+        if m and len(q[2]) <= 60
+    ]
+    g0 = statistics.mode(ground) if ground else 0.0
+    best: list[tuple[list[Any], list[Any]]] = []
+    for c in ctxs:
+        if c["role"] in ("ELEVATION", "DETAIL", "SCHEDULE", "STAIRCASE"):
+            continue
+        xz = plan_xz(c["layout"])
+        if not xz:
+            continue
+        pts = [(int(t), *xz((x, y))) for x, y, t in c["texts"] if re.fullmatch(r"\d{2}", t.strip())]
+        chains = step_chains(pts)
+        if sum(map(len, chains)) > sum(len(b[0]) for b in best):
+            lines = [(*xz(s[:2]), *xz(s[2:4])) for s in c.get("struct_segs", []) if math.dist(s[:2], s[2:4]) * c["unit_to_m"] <= 2.6]
+            best = [(ch, lines) for ch in chains]
+    total = max((ch[-1][0] for ch, _ in best), default=0)
+    for ch, lines in best:
+        want = [(i, r["member_mark"], depth[i], float(r["length_m"]), int(r["qty"]) // max(1, at["units"])) for i, r, at in rows]
+        want.sort(key=lambda w: (w[1], -w[2]))
+        for i, a, b, u in place_stair(stair_flights(ch, lines), total, g0, floor_y, want):
+            add(i, next(r for k, r, _ in rows if k == i), "stair", a, b, True, u=u)

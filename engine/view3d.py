@@ -195,6 +195,7 @@ def build_view(result: dict[str, Any], records: dict[str, Any], placements: dict
         out.append(
             {
                 "t": m["type"], "p": p, "a": m["a"], "b": m["b"], "l": m["len"], "st": m["status"], "ap": int(m["approx"]), "by": m["by"],
+                **{k: m[k] for k in ("u", "k") if k in m},
                 "kg": m.get("kg", 0), "src": m["source"] or r.get("drawing_ref", ""), "row": m.get("row", -1) + 1, "rl": r.get("length_m"), "rq": r.get("qty"), "rem": r.get("remarks", ""),
             }
         )
