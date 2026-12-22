@@ -1,4 +1,4 @@
-"""Comprehensive unit, engineering-rule, and HTTP API tests for Steel MTO V2."""
+"""Unit and engineering-rule tests for open-mto (engine, CLI, agent review)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import os
 import sys
 
 import openpyxl
-from starlette.testclient import TestClient
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -23,7 +22,6 @@ from engine.geometry import (
     expand_bay_by_bay_members,
 )
 from engine.validator import run_mto_verification_loop, verify_exported_workbook_sanitized
-from server import app
 
 
 def test_catalog_and_parametric_resolution():
@@ -140,28 +138,6 @@ def test_clean_generic_excel_has_no_company_fingerprints():
     # Verify yellow parametric unit weight formula on Z-Purlin (row 5, col 12)
     assert str(ws.cell(5, 12).value).startswith("=")
     wb.close()
-
-
-def test_api_roundtrip():
-    client = TestClient(app)
-    r_health = client.get("/api/health")
-    assert r_health.status_code == 200
-    assert r_health.json()["profile_count"] > 1500
-
-    r_exp = client.post(
-        "/api/export-excel",
-        json={
-            "project_title": "TEST PROJECT MTO",
-            "conn_plate_pct": 0,
-            "steel_rows": [
-                {"drawing_ref": "GL-1", "member_mark": "Column", "profile": "UC 356x368x129", "grade": "S355", "qty": 4, "length_m": 8.5}
-            ],
-            "deck_rows": [],
-            "ab_rows": [],
-        },
-    )
-    assert r_exp.status_code == 200
-    assert r_exp.content[:2] == b"PK"
 
 
 def test_parametric_slash_purlin_symbols_and_concrete_rejection():
@@ -490,122 +466,42 @@ def test_dimension_chain_scale_and_user_z_sections():
     assert z["profile"] == "Z 202x65x20x2.0" and round(z["unit_wt"], 4) == 5.8404
 
 
-# ---- Claude "Analyse Drawing" (Claude mocked: no network, no cost) ----
+# ---- agent review file: comparison and gap rows ----
 
-_FAKE_ANALYSIS = {
+_REVIEW = {
     "project_summary": "Portal frame shed, 6 frames.",
     "sheets": [{"sheet": "p1", "title": "FRAME @ GRID (3 to 8)", "kind": "frame elevation", "scale": "1:100", "summary": "frames"}],
     "frame_views": [{"title": "FRAME @ GRID (3 to 8)", "grid_lines": ["3", "4", "5", "6", "7", "8"], "frame_count": 6, "span_m": 47.1, "notes": ""}],
     "members": [
         {"member_type": "Rafter", "profile": "UB 610x229x140", "qty": 24, "length_m": 12.0, "location": "GL3-8", "basis": "4 per frame", "source": "p1", "confidence": "high"},
         {"member_type": "Tie Beam", "profile": "CHS 140x4", "qty": 10, "length_m": 5.585, "location": "eaves", "basis": "plan", "source": "p2", "confidence": "medium"},
+        {"member_type": "Other", "profile": "", "qty": 3, "length_m": 1.0, "location": "", "basis": "", "source": "", "confidence": "low"},
     ],
     "rules_and_notes": ["@1470 mm max purlin spacing"],
     "questions": ["Purlin size?"],
 }
 
 
-class _FakeStream:
-    def __init__(self, msg):
-        self._msg = msg
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-    def get_final_message(self):
-        return self._msg
-
-
-class _FakeClient:
-    def __init__(self, payload, stop="end_turn"):
-        import json as _j
-        from types import SimpleNamespace as NS
-
-        self.calls = []
-        msg = NS(
-            content=[NS(type="thinking", thinking=""), NS(type="text", text=_j.dumps(payload))],
-            stop_reason=stop,
-            stop_details=None,
-            model="claude-opus-5-5",
-            usage=NS(input_tokens=1000, output_tokens=500, cache_creation_input_tokens=0, cache_read_input_tokens=0),
-        )
-        outer = self
-
-        class _Msgs:
-            def stream(self, **kw):
-                outer.calls.append(kw)
-                return _FakeStream(msg)
-
-        self.messages = _Msgs()
-
-
-def _one_page_pdf(text="FRAME @ GRID (3 to 8)"):
-    import pymupdf as fitz
-
-    doc = fitz.open()
-    page = doc.new_page(width=2384, height=1684)  # A0
-    page.insert_text((200, 300), text, fontsize=12)
-    b = doc.tobytes()
-    doc.close()
-    return b
-
-
-def test_claude_analysis_request_shape_and_parsing():
-    from engine.claude_analysis import ANALYSIS_SCHEMA, analyse_drawings
-
-    fake = _FakeClient(_FAKE_ANALYSIS)
-    res = analyse_drawings([("set.pdf", _one_page_pdf())], client=fake)
-    kw = fake.calls[0]
-    assert kw["model"] == "claude-opus-5-5" and kw["thinking"] == {"type": "adaptive"}
-    assert kw["output_config"]["format"]["schema"] is ANALYSIS_SCHEMA and kw["output_config"]["effort"] == "high"
-    imgs = [b for b in kw["messages"][0]["content"] if b["type"] == "image"]
-    assert len(imgs) >= 4  # overview + close-up tiles of an A0 sheet
-    assert res["analysis"]["frame_views"][0]["frame_count"] == 6
-    assert res["usage"]["est_cost_usd"] == round(1000 * 4 / 1e6 + 500 * 20 / 1e6, 3)
-
-
-def test_claude_refusal_is_reported():
-    import pytest
-
-    from engine.claude_analysis import analyse_drawings
-
-    with pytest.raises(RuntimeError, match="declined"):
-        analyse_drawings([("set.pdf", _one_page_pdf())], client=_FakeClient(_FAKE_ANALYSIS, stop="refusal"))
-
-
-def test_claude_compare_and_gap_rows():
-    from engine.catalog import load_catalog
-    from engine.claude_analysis import claude_gap_rows, compare_with_engine, validate_analysis
+def test_review_compare_and_gap_rows():
+    from engine.review import compare_with_engine, review_gap_rows, validate_review
 
     cat = load_catalog()
-    a = validate_analysis(_FAKE_ANALYSIS)
+    rv = validate_review(_REVIEW)
+    assert len(rv["members"]) == 2  # empty profile dropped
     engine_rows = [{"profile": "UB 610X229X140", "qty": 24, "length_m": 11.5, "member_mark": "Rafter", "drawing_ref": "x", "remarks": ""}]
-    cmp = {r["profile"]: r for r in compare_with_engine(engine_rows, a, cat.records)}
+    cmp = {r["profile"]: r for r in compare_with_engine(engine_rows, rv, cat.records)}
     assert cmp["UB 610X229X140"]["status"] == "agree"
-    assert cmp["CHS 140x4"]["status"] == "Claude only"
-    gap = claude_gap_rows(engine_rows, a, cat.records)
-    assert [g["profile"] for g in gap] == ["CHS 140x4"] and "From Claude analysis" in gap[0]["remarks"]
+    assert cmp["CHS 140x4"]["status"] == "review only"
+    gap = review_gap_rows(engine_rows, rv, cat.records)
+    assert [g["profile"] for g in gap] == ["CHS 140x4"] and "From agent review" in gap[0]["remarks"]
 
 
-def test_analyse_drawing_api_job_flow(monkeypatch):
-    import time
+def test_review_schema_matches_member_types():
+    from engine.review import MEMBER_TYPES, REVIEW_SCHEMA
 
-    import engine.claude_analysis as ca
-
-    monkeypatch.setattr(ca, "_make_client", lambda: _FakeClient(_FAKE_ANALYSIS))
-    client = TestClient(app)
-    r = client.post("/api/analyse-drawing", files={"files": ("set.pdf", _one_page_pdf(), "application/pdf")})
-    job = r.json()["job_id"]
-    for _ in range(100):
-        st = client.get(f"/api/analyse-drawing/{job}").json()
-        if st["status"] != "running":
-            break
-        time.sleep(0.1)
-    assert st["status"] == "done", st
-    assert st["result"]["analysis"]["members"][1]["profile"] == "CHS 140x4"
+    item = REVIEW_SCHEMA["properties"]["members"]["items"]
+    assert item["properties"]["member_type"]["enum"] == MEMBER_TYPES
+    assert set(item["required"]) == set(item["properties"])
 
 
 # ---- open-mto packaging: CLI and skill files ----

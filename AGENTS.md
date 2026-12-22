@@ -18,8 +18,11 @@ asks for a steel take-off, follow **`skills/steel-mto/SKILL.md`** step by step. 
 The estimator's measuring rules are in **`docs/RULES.md`** and always win.
 
 ## Working on the code
-- Python 3.10+, `pip install -r requirements.txt`, tests: `python -m pytest -q`.
+- Setup: Python 3.10+; if the user has not done it, create a virtual environment in the repo
+  (`python -m venv .venv`) and `pip install -r requirements.txt` into it; run `mto.py` with that Python.
+- Tests: `python -m pytest -q`.
 - Engine: `engine/` (DXF / PDF reading, OCR, grids, frames, purlins, connections, weights).
-  Website: `server.py` + `web/`. CLI: `mto.py`.
+  Review-file format and comparison: `engine/review.py`. CLI: `mto.py`. There is no website and no
+  AI service call in this repo - you, the agent, do the looking.
 - Never commit client drawings, finished client MTOs or company names. Benchmarks on real jobs
   stay on the contributor's own PC (see `CONTRIBUTING.md`).

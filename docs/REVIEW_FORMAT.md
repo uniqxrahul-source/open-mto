@@ -4,8 +4,7 @@ The AI agent (or a person) writes this file after looking at the drawings. `mto.
 --analysis review.json` compares it with the engine section by section and, with
 `--fill-from-analysis`, adds rows for sections only the review found.
 
-The exact JSON schema: `python mto.py schema`. The same format is used by the website's
-optional "Analyse Drawing" button.
+The exact JSON schema: `python mto.py schema`.
 
 ```json
 {

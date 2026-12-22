@@ -19,8 +19,10 @@ Read `docs/RULES.md` before you start. Those are the estimator's rules; they win
 
 ## Workflow
 
-1. **Collect.** Put the drawings in one folder (DXF preferred; PDF and SHX PDF work). Never send
-   the drawings anywhere else.
+1. **Set up and collect.** If `pip install -r requirements.txt` has not been run, set up a virtual
+   environment in the repo (`python -m venv .venv`, install into it) and use that Python for
+   `mto.py`. Put the drawings in one folder (DXF preferred; PDF and SHX PDF work). Never send the
+   drawings anywhere else.
 2. **Inspect:** `python mto.py inspect <folder>` - read the sheet list, roles, frame views (with
    frame counts), grids, section labels, and the UNREADABLE labels.
 3. **Render:** `python mto.py render <folder> --out review --mode light` (or `--mode full`).

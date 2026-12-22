@@ -36,8 +36,8 @@ Thank you! This project needs two kinds of people:
 - `engine/pdf_contexts.py`, `engine/ocr_fallback.py`, `engine/vector_scale.py` - PDF / OCR / scale.
 - `engine/grid_geometry.py` - grids, bay-by-bay runs, bracing, dimension-chain scale.
 - `engine/catalog.py`, `engine/parametric.py` - section lookup and parametric weights.
-- `engine/claude_analysis.py` - review format, comparison, optional Claude API call.
-- `mto.py` - CLI. `server.py` + `web/` - website.
+- `engine/review.py` - agent review-file format (`review.json`), engine vs review comparison.
+- `mto.py` - the command-line tool agents run. There is no website: the AI agent is the interface.
 
 ## Pull requests
 Small and focused, tests passing (`python -m pytest -q`), with the accuracy numbers if behaviour

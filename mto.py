@@ -130,7 +130,7 @@ def cmd_render(a: argparse.Namespace) -> None:
     """Sheet images for an AI agent to look at (light: overview per page; full: + close-up tiles)."""
     import pymupdf as fitz
 
-    from engine.claude_analysis import _dxf_sheet_blocks
+    from engine.review import dxf_sheet_text
 
     os.makedirs(a.out, exist_ok=True)
     written: list[str] = []
@@ -139,8 +139,7 @@ def cmd_render(a: argparse.Namespace) -> None:
         if name.lower().endswith(".dxf"):
             path = os.path.join(a.out, f"{stem}_sheets.txt")
             with open(path, "w", encoding="utf-8") as f:
-                for b in _dxf_sheet_blocks(name, data):
-                    f.write(b["text"] + "\n\n")
+                f.write(dxf_sheet_text(name, data))
             written.append(path)
             continue
         doc = fitz.open(stream=data, filetype="pdf")
@@ -169,7 +168,7 @@ def cmd_render(a: argparse.Namespace) -> None:
 def cmd_takeoff(a: argparse.Namespace) -> None:
     from engine.calculator import compute_steel_rows
     from engine.catalog import load_catalog
-    from engine.claude_analysis import claude_gap_rows, compare_with_engine, validate_analysis
+    from engine.review import compare_with_engine, review_gap_rows, validate_review
     from engine.excel_exporter import build_clean_mto_excel
     from engine.parsers import run_auto_takeoff
 
@@ -179,11 +178,9 @@ def cmd_takeoff(a: argparse.Namespace) -> None:
     rows = res["steel_rows"]
     compare: list[dict[str, Any]] = []
     if a.analysis:
-        analysis = validate_analysis(json.load(open(a.analysis, encoding="utf-8")))
+        analysis = validate_review(json.load(open(a.analysis, encoding="utf-8")))
         if a.fill_from_analysis:
-            gap = claude_gap_rows(rows, analysis, cat.records)
-            for g in gap:
-                g["remarks"] = g["remarks"].replace("From Claude analysis", "From agent review")
+            gap = review_gap_rows(rows, analysis, cat.records)
             rows = rows + gap
             res["notes"].append(f"Added {len(gap)} row(s) from the agent review for sections the engine missed.")
         compare = compare_with_engine(rows, analysis, cat.records)
@@ -210,7 +207,7 @@ def cmd_takeoff(a: argparse.Namespace) -> None:
     if compare:
         print("\nEngine vs agent review:")
         for c in compare[:25]:
-            print(f"  {c['profile']:32s} engine {c['engine_kg'] / 1000:7.2f} t | review {c['claude_kg'] / 1000:7.2f} t  {c['status']}")
+            print(f"  {c['profile']:32s} engine {c['engine_kg'] / 1000:7.2f} t | review {c['review_kg'] / 1000:7.2f} t  {c['status']}")
 
 
 def _read_mto_xlsx(path: str) -> list[tuple[str, float, float]]:
@@ -282,9 +279,9 @@ def cmd_compare(a: argparse.Namespace) -> None:
 
 
 def cmd_schema(_a: argparse.Namespace) -> None:
-    from engine.claude_analysis import ANALYSIS_SCHEMA
+    from engine.review import REVIEW_SCHEMA
 
-    print(json.dumps(ANALYSIS_SCHEMA, indent=1))
+    print(json.dumps(REVIEW_SCHEMA, indent=1))
 
 
 def main() -> None:
