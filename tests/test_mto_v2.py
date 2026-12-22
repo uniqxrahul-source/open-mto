@@ -554,3 +554,85 @@ def test_compare_uses_the_reference_sheets_own_unit_weight(tmp_path):
     path = tmp_path / "ref.xlsx"
     wb.save(path)
     assert mto._read_mto_xlsx(str(path)) == [("PL 30mm", 102.0, 1.18, 47.1), ("UC 203x203x46", 4.0, 6.43, 0.0)]
+
+
+# ---- mto.py compare: matching of section names (made-up rows: profile, qty, length, own kg/m) ----
+
+
+def _compare(result, reference):
+    import mto
+    from engine.catalog import load_catalog
+
+    return mto.compare_rows(result, reference, load_catalog().records)
+
+
+def test_compare_trailing_zeros_are_the_same_section():
+    c = _compare([("Z 200x60x20x2", 10, 6.0, 0)], [("Z 200x60x20x2.0", 10, 6.0, 0), ("Z 200x60x20x1.5", 10, 6.0, 0)])
+    assert c["result"]["Z200X60X20X2"] == c["reference"]["Z200X60X20X2"] == c["matched_kg"]
+    assert "Z200X60X20X1.5" in c["reference"] and "Z200X60X20X1.5" not in c["result"]  # 1.5 is not 2.0
+    assert c["grouped"] == {"Z200X60X20X2": ["Z 200x60x20x2", "Z 200x60x20x2.0"]}
+
+
+def test_compare_half_sections_count_under_the_full_section_once():
+    c = _compare(
+        [("UB 610x229x140", 1, 10.0, 100.0), ("1/2 UB 610x229x140", 2, 5.0, 0), ("1/2 UC 203x203x46", 1, 2.0, 20.0)],
+        [("UB 610x229x140", 1, 10.0, 100.0), ("UC 203x203x46", 1, 2.0, 20.0)],
+    )
+    # the half section already has half the kg/m (about 70): 10 m adds about 700 kg, not 350 or 1400
+    assert set(c["result"]) == {"UB610X229X140", "UC203X203X46"}
+    assert abs(c["result"]["UB610X229X140"] - (1000.0 + 699.5)) < 2.0
+    assert c["matched_kg"] == 1000.0 + 40.0
+    assert "1/2 UB 610x229x140" in c["grouped"]["UB610X229X140"]
+
+
+def test_compare_plates_without_a_width_compare_by_thickness():
+    mine = [("PL 30x200", 2, 1.0, 0), ("PL 30x400", 1, 1.0, 0), ("PL 12x100", 1, 1.0, 0)]
+    c = _compare(mine, [("PL 30mm", 4, 1.0, 47.1), ("PL 12x150", 1, 1.0, 0)])
+    assert set(c["result"]) == {"PL 30 (all widths)", "PL12X100"}
+    assert set(c["reference"]) == {"PL 30 (all widths)", "PL12X150"}  # 12 mm has widths on both sides: full size
+    assert abs(c["matched_kg"] - 4 * 47.1) < 1e-6
+    # the plate without a width may be on either side
+    assert "PL 30 (all widths)" in _compare([("PL 30mm", 1, 1.0, 47.1)], mine)["reference"]
+    # widths everywhere: nothing is grouped
+    assert _compare(mine, mine)["grouped"] == {}
+
+
+def test_compare_only_warns_about_a_possible_typing_slip():
+    c = _compare([("UB 203x103x23", 10, 10.0, 0)], [("UB 203x102x23", 10, 10.0, 0)])
+    assert c["matched_kg"] == 0 and c["grouped"] == {}  # not merged
+    (slip,) = c["slips"]
+    assert (slip["name"], slip["meant"], slip["reference_kg"]) == ("UB203X103X23", "UB203X102X23", 0.0)
+    assert abs(slip["result_kg"] - 2300) < 20
+    # a real section, another kg/m, or a bigger difference is no typing slip
+    for name in ("UB 203x102x23", "UB 203x102x24", "UB 203x106x23"):
+        assert _compare([(name, 1, 1.0, 23.0)], [])["slips"] == []
+
+
+def test_compare_totals_do_not_change_and_notes_are_printed(tmp_path):
+    import subprocess
+
+    from engine.catalog import load_catalog, lookup_profile
+
+    records = load_catalog().records
+    rows = [
+        ("Z 200x60x20x2", 7, 6.1, 0), ("Z 200x60x20x2.0", 3, 5.9, 5.5), ("1/2 UB 610x229x140", 4, 3.3, 0),
+        ("UB 610x229x140", 2, 9.7, 0), ("PL 30mm", 5, 1.1, 47.1), ("PL 30x250", 6, 0.4, 0), ("UB 203x103x23", 2, 4.0, 23.1),
+    ]
+    want = sum((own or lookup_profile(records, p)["unit_wt"]) * q * ln for p, q, ln, own in rows)
+    c = _compare(rows, rows[:4])
+    assert abs(sum(c["result"].values()) - want) < 1e-6
+    assert abs(sum(c["reference"].values()) - sum((o or lookup_profile(records, p)["unit_wt"]) * q * ln for p, q, ln, o in rows[:4])) < 1e-6
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "MTO"
+    ws.append(["PROFILE", "QTY", "LENGTH", "UNIT WT."])
+    for r in rows:
+        ws.append([r[0], r[1], r[2], r[3] or None])
+    path = str(tmp_path / "made_up.xlsx")
+    wb.save(path)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run([sys.executable, os.path.join(root, "mto.py"), "compare", path, path], capture_output=True, text=True, check=True)
+    assert f"result {want / 1000:.2f} t | reference {want / 1000:.2f} t | 100.0% of total | 100.0% matched" in r.stdout
+    assert "PL 30 (all widths): PL 30mm, PL 30x250" in r.stdout
+    assert "possible typing slip: UB203X103X23, did you mean UB203X102X23?" in r.stdout

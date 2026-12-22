@@ -255,14 +255,104 @@ def _read_mto_xlsx(path: str) -> list[tuple[str, float, float, float]]:
     return out
 
 
+def _section_name(p: str, records: dict[str, Any]) -> str:
+    """Compact name of a section, the same for "Z 200x60x20x2" and "Z 200x60x20x2.0"."""
+    from engine.catalog import lookup_profile
+
+    name = re.sub(r"\s+", "", (lookup_profile(records, p).get("profile") or p).upper())
+    return re.sub(r"(\d+)\.(\d*?)0+(?!\d)", lambda m: m.group(1) + (f".{m.group(2)}" if m.group(2) else ""), name)
+
+
+def _compare_name(p: str, records: dict[str, Any]) -> str:
+    """Name used for matching: a half UB / UC counts under its full section."""
+    half = re.match(r"^\s*(?:1/2|\u00bd)\s*((?:UK?B|UK?C)\s*\d.*)$", p, re.I)
+    return _section_name(half.group(1) if half else p, records)
+
+
+def _plate_size(name: str) -> tuple[str, bool] | None:
+    """(thickness, has a width) of a compact plate name, None when it is not a plate."""
+    m = re.match(r"^(?:PL|PLATE)(\d+(?:\.\d+)?)(X\d.*|(?:MM)?(?:THK)?)$", name)
+    if m:
+        return m.group(1), m.group(2).startswith("X")
+    m = re.match(r"^(\d+(?:\.\d+)?)MM(?:THK)?(?:MS)?(?:PL|PLATE)$", name)
+    return (m.group(1), False) if m else None
+
+
+def _typing_slip(name: str, unit_wt: float, records: dict[str, Any]) -> str | None:
+    """The one database section that `name` is probably a typing slip of, else None: same family,
+    same kg/m, and a single dimension 1-2 mm away. Only a hint, it never changes the matching."""
+    from engine.catalog import lookup_profile, profile_lookup_candidates
+
+    shape = re.compile(r"^([A-Z]+)(\d+(?:\.\d+)?(?:X\d+(?:\.\d+)?)*)$")
+    m = shape.match(name)
+    if not m or _plate_size(name) or any(c in records for c in profile_lookup_candidates(name)):
+        return None
+    dims = [float(v) for v in m.group(2).split("X")]
+    # these families carry the kg/m as the last figure of the name
+    named_weight = m.group(1) in ("UB", "UC", "UBP", "PFC") and len(dims) == 3
+    found = set()
+    for key in records:
+        k = shape.match(key)
+        if not k or k.group(1) != m.group(1):
+            continue
+        other = [float(v) for v in k.group(2).split("X")]
+        off = [i for i, (a, b) in enumerate(zip(dims, other)) if a != b] if len(other) == len(dims) else []
+        if len(off) != 1 or not 1.0 <= abs(dims[off[0]] - other[off[0]]) <= 2.0:
+            continue
+        if named_weight:
+            same_weight = off[0] != 2
+        else:
+            uw = float(records[key].get("unit_wt", 0) or 0)
+            same_weight = unit_wt > 0 and abs(uw - unit_wt) <= 0.01 * unit_wt
+        if same_weight:
+            found.add(_section_name(str(lookup_profile(records, key).get("profile") or key), records))
+    return found.pop() if len(found) == 1 else None
+
+
+def compare_rows(
+    result: list[tuple[str, float, float, float]],
+    reference: list[tuple[str, float, float, float]],
+    records: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare two lists of (profile, qty, length, own unit weight or 0) section by section.
+    Only the names are matched here: every row keeps its own weight, so the totals never move."""
+    from engine.catalog import lookup_profile
+
+    sides: list[list[tuple[str, str, float, float]]] = []  # (name as written, match name, kg/m, kg)
+    for src in (result, reference):
+        rows = []
+        for p, q, ln, own_uw in src:
+            # the workbook's own kg/m wins: "PL 30mm" without a width cannot be looked up safely
+            uw = own_uw or float(lookup_profile(records, p).get("unit_wt", 0) or 0)
+            rows.append((p, _compare_name(p, records), uw, uw * q * ln))
+        sides.append(rows)
+    # a thickness without a width on either side: compare all plates of that thickness together
+    no_width = {pl[0] for rows in sides for _, n, _, _ in rows if (pl := _plate_size(n)) and not pl[1]}
+    totals: list[dict[str, float]] = [defaultdict(float), defaultdict(float)]
+    written: dict[str, dict[str, str]] = defaultdict(dict)  # group -> {old match name: as written}
+    slips: dict[str, dict[str, Any]] = {}
+    for side, rows in enumerate(sides):
+        for p, name, uw, kg in rows:
+            pl = _plate_size(name)
+            group = f"PL {pl[0]} (all widths)" if pl and pl[0] in no_width else name
+            totals[side][group] += kg
+            plain = re.sub(r"\s+", "", (lookup_profile(records, p).get("profile") or p).upper())
+            written[group].setdefault(plain, p.strip())
+            if name not in slips:
+                slips[name] = {"meant": _typing_slip(name, uw, records), "kg": [0.0, 0.0]}
+            slips[name]["kg"][side] += kg
+    mine, ref = totals
+    return {
+        "result": dict(mine),
+        "reference": dict(ref),
+        "matched_kg": sum(min(mine.get(k, 0.0), v) for k, v in ref.items()),
+        "grouped": {g: sorted(names.values()) for g, names in written.items() if len(names) > 1},
+        "slips": [{"name": n, "meant": s["meant"], "result_kg": s["kg"][0], "reference_kg": s["kg"][1]} for n, s in slips.items() if s["meant"]],
+    }
+
+
 def cmd_compare(a: argparse.Namespace) -> None:
-    from engine.catalog import load_catalog, lookup_profile
-
-    cat = load_catalog()
-
-    def key(p: str) -> tuple[str, float]:
-        r = lookup_profile(cat.records, p)
-        return re.sub(r"\s+", "", (r.get("profile") or p).upper()), float(r.get("unit_wt", 0) or 0)
+    from engine.catalog import load_catalog
 
     def load(path: str) -> list[tuple[str, float, float, float]]:
         if path.lower().endswith(".json"):
@@ -270,19 +360,22 @@ def cmd_compare(a: argparse.Namespace) -> None:
             return [(r["profile"], float(r["qty"]), float(r["length_m"]), 0.0) for r in d["steel_rows"]]
         return _read_mto_xlsx(path)
 
-    mine, ref = defaultdict(float), defaultdict(float)
-    for src, acc in ((load(a.result), mine), (load(a.reference), ref)):
-        for p, q, ln, own_uw in src:
-            k, uw = key(p)
-            # the workbook's own kg/m wins: "PL 30mm" without a width cannot be looked up safely
-            acc[k] += (own_uw or uw) * q * ln
+    c = compare_rows(load(a.result), load(a.reference), load_catalog().records)
+    mine, ref, matched = c["result"], c["reference"], c["matched_kg"]
     tot_m, tot_r = sum(mine.values()), sum(ref.values())
-    matched = sum(min(mine[k], ref[k]) for k in ref)
     print(f"result {tot_m / 1000:.2f} t | reference {tot_r / 1000:.2f} t | {100 * tot_m / max(tot_r, 1):.1f}% of total | "
           f"{100 * matched / max(tot_r, 1):.1f}% matched by profile")
     print(f"missed {(tot_r - matched) / 1000:.2f} t | over-counted {(tot_m - matched) / 1000:.2f} t  (read all of these together)")
-    for k in sorted(set(mine) | set(ref), key=lambda k: -max(mine[k], ref[k]))[: a.top]:
-        print(f"  {k:30s} result {mine[k] / 1000:8.2f} t | reference {ref[k] / 1000:8.2f} t | diff {(mine[k] - ref[k]) / 1000:+8.2f}")
+    for k in sorted(set(mine) | set(ref), key=lambda k: -max(mine.get(k, 0), ref.get(k, 0)))[: a.top]:
+        m, r = mine.get(k, 0.0), ref.get(k, 0.0)
+        print(f"  {k:30s} result {m / 1000:8.2f} t | reference {r / 1000:8.2f} t | diff {(m - r) / 1000:+8.2f}")
+    if c["grouped"]:
+        print("\nNames compared as one section (please check):")
+        for g, names in sorted(c["grouped"].items()):
+            print(f"  {g}: " + ", ".join(names))
+    for s in c["slips"]:
+        print(f"possible typing slip: {s['name']}, did you mean {s['meant']}? "
+              f"(result {s['result_kg'] / 1000:.2f} t | reference {s['reference_kg'] / 1000:.2f} t; not merged)")
 
 
 def cmd_schema(_a: argparse.Namespace) -> None:
