@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Steel MTO - 3D check</title>
+<style>
+:root{--ink:#1d2730;--mute:#5d6b77;--line:#d5dce1;--panel:#fff;--accent:#0b6e8f}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:grid;grid-template-columns:330px 1fr;font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:#e9eef1}
+#side{background:var(--panel);border-right:1px solid var(--line);overflow:auto;padding:16px}
+#stage{position:relative;overflow:hidden;min-width:0;min-height:0}
+canvas{display:block;outline:none}
+h1{font-size:17px;margin:0 0 10px}
+h2{font-size:14px;margin:20px 0 6px}
+.big{font-size:26px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.15}
+.mute{color:var(--mute)}
+.bar{height:8px;background:#e3e8eb;border-radius:4px;margin:8px 0;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+label.row{display:flex;align-items:center;gap:8px;padding:3px 0;cursor:pointer}
+label.row span:last-child{margin-left:auto;color:var(--mute);font-variant-numeric:tabular-nums}
+.sw{width:13px;height:13px;border-radius:3px;flex:none}
+select,input[type=search]{width:100%;padding:7px 8px;border:1px solid #aeb9c1;border-radius:5px;font:inherit;background:#fff;color:inherit}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:4px 6px 4px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-weight:400}
+th{color:var(--mute)}
+td:last-child,th:last-child{text-align:right;padding-right:0;white-space:nowrap}
+#views{position:absolute;top:12px;left:12px;display:flex;gap:6px;flex-wrap:wrap}
+button{font:inherit;padding:6px 11px;border:1px solid #aeb9c1;background:#fff;border-radius:5px;cursor:pointer;color:inherit}
+button:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#info{position:absolute;right:12px;top:12px;width:300px;max-height:calc(100% - 24px);overflow:auto;background:#fff;border:1px solid var(--line);border-radius:7px;padding:12px 14px;display:none}
+#info b{font-size:16px}
+#info td{overflow-wrap:anywhere;white-space:normal}
+#info td:first-child{color:var(--mute);white-space:nowrap}
+#info td:last-child{text-align:left}
+#hint{position:absolute;left:12px;bottom:10px;color:var(--mute)}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:58vh auto;height:auto}#side{order:2;border:0}#info{width:auto;left:12px;top:auto;bottom:12px;max-height:45%}#hint{display:none}}
+</style>
+</head>
+<body>
+<aside id="side">
+  <h1>Steel MTO, 3D check</h1>
+  <div class="big" id="pct"></div>
+  <div class="mute" id="tons"></div>
+  <div class="bar"><i id="fill"></i></div>
+  <p class="mute" id="basis"></p>
+  <label for="mode">Colour by</label>
+  <select id="mode"><option value="t">Member type</option><option value="st">MTO status</option><option value="ap">Position</option></select>
+  <div id="legend" style="margin-top:8px"></div>
+  <h2><label for="find">Find a section</label></h2>
+  <input id="find" type="search" placeholder="e.g. UB 457" autocomplete="off">
+  <p id="found" class="mute" style="margin:6px 0 0" hidden><span></span> <button id="clear">Show all colours</button></p>
+  <div id="over"></div>
+  <h2>In the MTO, not shown here</h2>
+  <div id="missing"></div>
+</aside>
+<main id="stage">
+  <div id="views"><button data-v="iso">3D</button><button data-v="top">Plan</button><button data-v="front">Frame</button><button data-v="side">Side</button></div>
+  <div id="info" role="status"></div>
+  <div id="hint">Drag to turn, right-drag to move, wheel to zoom, click a member for its MTO row</div>
+</main>
+<script>/*THREE*/</script>
+<script>
+const D=/*DATA*/null, $=id=>document.getElementById(id), T=THREE;
+const el=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e};
+const t1=kg=>(kg/1000).toFixed(2)+' t';
+const PAL=['#1f6f8b','#c2543d','#4b8b3b','#8a5a9e','#c98a1b','#3c5fa8','#2a9d8f','#a0436b','#6b7a30','#8c5a3c','#5b6770','#d17a5c'];
+const FIX={'Column':'#1f6f8b','Rafter':'#c2543d','Beam':'#3c5fa8','Purlin':'#c98a1b','Bracing Rod':'#8a5a9e','Sag Rod':'#5b6770','Base Plate':'#2b3a44','Haunch':'#a0436b'};
+const types=[...new Set(D.members.map(m=>m.t))];let pi=0;
+const typeCol={};types.forEach(t=>{typeCol[t]=FIX[t]||PAL.filter(c=>!Object.values(FIX).includes(c))[pi++%4]});
+const MODES={
+  t:{key:m=>m.t,col:k=>typeCol[k],name:k=>k},
+  st:{key:m=>m.st,col:k=>({ok:'#4b7f95',check:'#e07b1a',review:'#8a4fb0',extra:'#d02c2c'})[k],name:k=>({ok:'Read from the drawings',check:'CHECK / ASSUMED row',review:'Found by the AI review only',extra:'Not in the MTO'})[k]},
+  ap:{key:m=>m.ap?'approx':'drawn',col:k=>k=='approx'?'#e07b1a':'#4b7f95',name:k=>k=='approx'?'Approximate position':'Position from the drawings'}
+};
+let mode='t';const hidden=new Set();
+
+const pc=D.total_kg?100*D.shown_kg/D.total_kg:0;
+$('pct').textContent=pc.toFixed(1)+'% of the steel is shown';
+$('tons').textContent=t1(D.shown_kg)+' of '+t1(D.total_kg)+' in the MTO';
+$('fill').style.width=pc+'%';
+const ap=D.members.filter(m=>m.ap).length;
+$('basis').textContent=D.members.length+' members, '+ap+' of them at an approximate position. For checking only: sections are simplified and joints are not detailed.';
+function table(rows,head){const t=el('table'),h=el('tr');head.forEach(x=>h.append(el('th',x)));t.append(h);rows.forEach(r=>{const tr=el('tr');r.forEach(x=>tr.append(el('td',x)));t.append(tr)});return t}
+$('missing').append(D.missing.length?table(D.missing.map(m=>[m.type+', '+m.profile,m.qty+' of '+m.of,t1(m.kg)]),['Member','Pieces','Weight']):el('p','Everything in the MTO is shown.','mute'));
+if(D.over.length){$('over').append(el('h2','More here than in the MTO'),table(D.over.map(m=>[m.type+', '+m.profile,m.n+' shown, MTO '+m.of]),['Member','Pieces']))}
+
+const stage=$('stage'),R=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+stage.prepend(R.domElement);R.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new T.Scene();scene.background=new T.Color('#e9eef1');
+scene.add(new T.HemisphereLight('#ffffff','#9aa7af',2.2));
+const sun=new T.DirectionalLight('#ffffff',1.6);sun.position.set(-40,80,-30);scene.add(sun);
+const cam=new T.PerspectiveCamera(38,1,.1,3000);
+const V=a=>new T.Vector3(a[0],a[1],a[2]);
+
+function outline(q){const h=Math.max(q.h,.03),w=Math.max(q.w,.012),H=h/2,W=w/2,f=Math.max(.012,h*.05),b=Math.max(.008,w*.05),s=new T.Shape();
+  const P=pts=>{pts.forEach((p,i)=>i?s.lineTo(p[0],p[1]):s.moveTo(p[0],p[1]));s.closePath()};
+  if(q.s=='I')P([[-W,-H],[W,-H],[W,-H+f],[b,-H+f],[b,H-f],[W,H-f],[W,H],[-W,H],[-W,H-f],[-b,H-f],[-b,-H+f],[-W,-H+f]]);
+  else if(q.s=='T')P([[-W,H],[-W,H-f],[-b,H-f],[-b,-H],[b,-H],[b,H-f],[W,H-f],[W,H]]);
+  else if(q.s=='C')P([[-W,-H],[W,-H],[W,-H+f],[-W+f,-H+f],[-W+f,H-f],[W,H-f],[W,H],[-W,H]]);
+  else if(q.s=='L')P([[-W,-H],[W,-H],[W,-H+f],[-W+f,-H+f],[-W+f,H],[-W,H]]);
+  else if(q.s=='Z')P([[-f/2,-H],[w,-H],[w,-H+f],[f/2,-H+f],[f/2,H],[-w,H],[-w,H-f],[-f/2,H-f]]);
+  else if(q.s=='O')s.absarc(0,0,Math.max(q.h/2,.02),0,Math.PI*2);
+  else P([[-W,-H],[W,-H],[W,H],[-W,H]]);
+  return s}
+const groups={};D.members.forEach((m,i)=>(groups[m.p]=groups[m.p]||[]).push(i));
+const meshes=[],box=new T.Box3(),M=new T.Matrix4(),zero=new T.Matrix4().makeScale(0,0,0);
+for(const p in groups){
+  const g=new T.ExtrudeGeometry(outline(D.shapes[p]),{depth:1,bevelEnabled:false,curveSegments:4});
+  const me=new T.InstancedMesh(g,new T.MeshLambertMaterial({color:'#ffffff'}),groups[p].length);me.ids=groups[p];me.mats=[];
+  me.ids.forEach((id,k)=>{const m=D.members[id],a=V(m.a),b=V(m.b),d=b.clone().sub(a),L=Math.max(d.length(),.01);d.divideScalar(L);box.expandByPoint(a).expandByPoint(b);
+    const up=Math.abs(d.y)>.9?new T.Vector3(1,0,0):new T.Vector3(0,1,0);
+    const x=new T.Vector3().crossVectors(up,d).normalize(),y=new T.Vector3().crossVectors(d,x);
+    M.makeBasis(x,y,d.multiplyScalar(L)).setPosition(a);me.mats.push(M.clone());me.setMatrixAt(k,M)});
+  me.frustumCulled=false;scene.add(me);meshes.push(me)}
+
+const nums=D.grids.numbered,lets=D.grids.lettered;
+nums.forEach(g=>box.expandByPoint(new T.Vector3(lets.length?lets[0][1]:0,0,g[1])));lets.forEach(g=>box.expandByPoint(new T.Vector3(g[1],0,nums.length?nums[0][1]:0)));
+if(box.isEmpty())box.set(new T.Vector3(0,0,0),new T.Vector3(10,5,10));
+const c0=box.getCenter(new T.Vector3()),size=box.getSize(new T.Vector3()),span=Math.max(size.x,size.y,size.z,5),pad=span*.05;
+const lm=new T.LineBasicMaterial({color:'#93a2ac'});
+function gline(a,b){scene.add(new T.Line(new T.BufferGeometry().setFromPoints([a,b]),lm))}
+function tag(txt,pos){const c=document.createElement('canvas');c.width=c.height=96;const g=c.getContext('2d');g.fillStyle='#fff';g.strokeStyle='#5d6b77';g.lineWidth=5;g.beginPath();g.arc(48,48,42,0,7);g.fill();g.stroke();g.fillStyle='#1d2730';g.font='600 44px Segoe UI,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(txt,48,51);
+  const s=new T.Sprite(new T.SpriteMaterial({map:new T.CanvasTexture(c),depthTest:false}));s.position.copy(pos);s.scale.setScalar(span*.024);scene.add(s)}
+nums.forEach(([n,z])=>{gline(new T.Vector3(box.min.x-pad,0,z),new T.Vector3(box.max.x+pad*.3,0,z));tag(n,new T.Vector3(box.min.x-pad*1.5,0,z))});
+lets.forEach(([n,x])=>{gline(new T.Vector3(x,0,box.min.z-pad),new T.Vector3(x,0,box.max.z+pad*.3));tag(n,new T.Vector3(x,0,box.min.z-pad*1.5))});
+
+let sel=-1;const C=new T.Color();
+function paint(){const q=$('find').value.toUpperCase().replace(/\s+/g,''),k=MODES[mode];let hits=0;
+  meshes.forEach(me=>{me.ids.forEach((id,i)=>{const m=D.members[id],hit=!q||m.p.toUpperCase().replace(/\s+/g,'').includes(q);hits+=hit;
+    me.setMatrixAt(i,hidden.has(k.key(m))?zero:me.mats[i]);
+    C.set(id==sel?'#ffd400':hit?k.col(k.key(m)):'#cfd8dd');me.setColorAt(i,C)});me.instanceMatrix.needsUpdate=true;me.instanceColor.needsUpdate=true});
+  $('found').hidden=!q;$('found').firstChild.textContent=hits+' members match, the others are grey.';draw()}
+function legend(){const k=MODES[mode],n={};D.members.forEach(m=>{const x=k.key(m);n[x]=(n[x]||0)+1});const L=$('legend');L.replaceChildren();
+  Object.keys(n).forEach(x=>{const r=el('label',null,'row'),i=el('input');i.type='checkbox';i.checked=!hidden.has(x);i.onchange=()=>{i.checked?hidden.delete(x):hidden.add(x);paint()};
+    const s=el('span',null,'sw');s.style.background=k.col(x);r.append(i,s,el('span',k.name(x)),el('span',n[x]));L.append(r)})}
+$('mode').onchange=e=>{mode=e.target.value;hidden.clear();legend();paint()};$('find').oninput=paint;$('clear').onclick=()=>{$('find').value='';paint()};
+
+const target=c0.clone();let th=-2.35,ph=1.05,dist=span*1.75;
+function draw(){ph=Math.min(1.57,Math.max(.001,ph));cam.position.set(target.x+dist*Math.sin(ph)*Math.sin(th),target.y+dist*Math.cos(ph),target.z+dist*Math.sin(ph)*Math.cos(th));cam.lookAt(target);R.render(scene,cam)}
+const wide=()=>Math.max(1,1.35/cam.aspect);
+function view(v){target.copy(c0);dist=span*1.75*wide();[th,ph]={iso:[-2.35,1.05],top:[0,.001],front:[0,1.57],side:[-Math.PI/2,1.57]}[v];if(v=='front')dist=Math.max(size.x,size.y)*1.7*wide()+size.z/2;draw()}
+document.querySelectorAll('#views button').forEach(b=>b.onclick=()=>view(b.dataset.v));
+function fit(){const w=stage.clientWidth,h=stage.clientHeight;R.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix();draw()}
+const cv=R.domElement,pts=new Map();let moved=0,pinch=0;
+cv.style.touchAction='none';cv.oncontextmenu=e=>e.preventDefault();
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);moved=0;pinch=0};
+cv.onpointermove=e=>{const p=pts.get(e.pointerId);if(!p)return;const dx=e.clientX-p[0],dy=e.clientY-p[1];pts.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.abs(dx)+Math.abs(dy);
+  if(pts.size==2){const [a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)dist=Math.min(span*8,Math.max(1,dist*pinch/d));pinch=d}
+  if(pts.size==2||e.buttons&2||e.shiftKey){const s=dist*.0009/pts.size,x=new T.Vector3().setFromMatrixColumn(cam.matrix,0),y=new T.Vector3().setFromMatrixColumn(cam.matrix,1);target.addScaledVector(x,-dx*s).addScaledVector(y,dy*s)}
+  else{th-=dx*.006;ph-=dy*.006}draw()};
+cv.onpointercancel=e=>pts.delete(e.pointerId);
+cv.onpointerup=e=>{pts.delete(e.pointerId);if(moved<5&&e.button==0)pick(e)};
+cv.addEventListener('wheel',e=>{e.preventDefault();dist=Math.min(span*8,Math.max(1,dist*Math.exp(e.deltaY*.001)));draw()},{passive:false});
+function pick(e){const r=cv.getBoundingClientRect(),ray=new T.Raycaster();meshes.forEach(m=>{m.boundingSphere=null});
+  // thin members are hard to hit: look at the exact spot first, then a few pixels around it
+  for(const [dx,dy] of [[0,0],[4,0],[-4,0],[0,4],[0,-4],[7,7],[-7,7],[7,-7],[-7,-7]]){
+    ray.setFromCamera(new T.Vector2((e.clientX+dx-r.left)/r.width*2-1,1-(e.clientY+dy-r.top)/r.height*2),cam);
+    const h=ray.intersectObjects(meshes)[0];if(h)return show(h.object.ids[h.instanceId])}
+  show(-1)}
+function show(id){sel=id;const I=$('info');I.replaceChildren();I.style.display=id<0?'none':'block';if(id>=0){const m=D.members[id],t=el('table');I.append(el('b',m.p));
+  [['Type',m.t],['MTO row',m.row?m.row:'not in the MTO'],['MTO quantity',m.rq],['MTO length',m.rl!=null?(+m.rl).toFixed(3)+' m':null],['Drawn here',m.l.toFixed(3)+' m'],['Weight',m.kg?m.kg.toFixed(1)+' kg each':null],['Drawing',m.src],['Position',(m.ap?'approximate':'from the drawings')+(m.by=='agent'?', placed by the AI':'')],['Remarks',m.rem]].forEach(([a,b])=>{if(b==null||b==='')return;const r=el('tr');r.append(el('td',a),el('td',b));t.append(r)});I.append(t)}paint()}
+window.MTO={show,view};
+legend();new ResizeObserver(fit).observe(stage);fit();view('iso');paint();
+</script>
+</body>
+</html>

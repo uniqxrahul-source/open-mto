@@ -7,6 +7,7 @@ Made for people and for AI coding agents (Claude Code, Antigravity, Cursor, ...)
   python mto.py render   drawings/ --out review/   sheet images (+ close-ups in full mode) for the agent to LOOK at
   python mto.py takeoff  drawings/ --out mto.xlsx  the take-off (engine), optional --analysis review.json
   python mto.py compare  mto.json reference.xlsx   compare a result with a finished MTO (per profile)
+  python mto.py view3d   mto.json --out model.html  3D checking model (one offline HTML file)
   python mto.py schema                             the JSON format of an agent review file
 
 No AI and no internet are needed for any command. See SKILL.md / AGENTS.md for the agent workflow.
@@ -192,7 +193,7 @@ def cmd_takeoff(a: argparse.Namespace) -> None:
     with open(side, "w", encoding="utf-8") as f:
         json.dump({"steel_rows": rows, "deck_rows": res.get("deck_rows", []), "ab_rows": res.get("ab_rows", []),
                    "notes": res["notes"], "workflow_steps": res.get("workflow_steps", []), "compare": compare,
-                   "net_steel_kg": comp["net_steel_kg"]}, f, indent=1, default=str)
+                   "net_steel_kg": comp["net_steel_kg"], "model": res.get("model")}, f, indent=1, default=str)
     print(f"Excel: {a.out}\nRows + notes (for agents): {side}")
     print(f"{len(rows)} rows, net steel {comp['net_steel_kg'] / 1000:.2f} t")
     by: dict[str, float] = defaultdict(float)
@@ -378,6 +379,34 @@ def cmd_compare(a: argparse.Namespace) -> None:
               f"(result {s['result_kg'] / 1000:.2f} t | reference {s['reference_kg'] / 1000:.2f} t; not merged)")
 
 
+def cmd_view3d(a: argparse.Namespace) -> None:
+    from engine.catalog import load_catalog
+    from engine.view3d import PLACEMENTS_EXAMPLE, build_view, write_html
+
+    if a.example:
+        print(json.dumps(PLACEMENTS_EXAMPLE, indent=1))
+        return
+    if not a.result:
+        sys.exit("Give the mto.json of a take-off (or --example for the placements format).")
+    result = json.load(open(a.result, encoding="utf-8"))
+    placements = json.load(open(a.placements, encoding="utf-8")) if a.placements else None
+    try:
+        view = build_view(result, load_catalog().records, placements)
+    except ValueError as e:
+        sys.exit(str(e))
+    write_html(view, a.out)
+    print(f"3D view: {a.out}  (open it in a browser; no internet needed)")
+    print(f"{len(view['members'])} members shown = {view['shown_kg'] / 1000:.2f} t of {view['total_kg'] / 1000:.2f} t in the MTO")
+    if not result.get("model"):
+        print("note: this result has no member positions - run `takeoff` again with this version, or give --placements.")
+    if view["missing"]:
+        print("Not shown (no position known):")
+        for m in view["missing"][:25]:
+            print(f"  {m['type']:18s} {m['profile']:32s} {m['qty']:5d} of {m['of']:<5d} {m['kg'] / 1000:8.2f} t")
+    for m in view["over"]:
+        print(f"CHECK: {m['type']} {m['profile']}: {m['n']} in 3D, {m['of']} in the MTO")
+
+
 def cmd_schema(_a: argparse.Namespace) -> None:
     from engine.review import REVIEW_SCHEMA
 
@@ -410,6 +439,12 @@ def main() -> None:
     s.add_argument("reference")
     s.add_argument("--top", type=int, default=20)
     s.set_defaults(fn=cmd_compare)
+    s = sub.add_parser("view3d", help="3D checking model (HTML) from a take-off result")
+    s.add_argument("result", nargs="?", help="mto.json written by takeoff")
+    s.add_argument("--placements", help="JSON with members the agent placed (see --example)")
+    s.add_argument("--out", default="model.html")
+    s.add_argument("--example", action="store_true", help="print an example placements file")
+    s.set_defaults(fn=cmd_view3d)
     s = sub.add_parser("schema", help="agent review JSON format")
     s.set_defaults(fn=cmd_schema)
     a = ap.parse_args()

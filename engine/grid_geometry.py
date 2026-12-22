@@ -183,6 +183,7 @@ def count_runs_across_frames(
 
     bays: dict[tuple[int, int], list[float]] = defaultdict(list)
     bay_across: dict[tuple[int, int], list[float]] = defaultdict(list)
+    drawn: dict[str, list[tuple[float, ...]]] = defaultdict(list)  # piece end points in drawing units, per bay
     for acr, a, b in lines:
         for i in range(len(frames) - 1):
             f0, f1 = frames[i], frames[i + 1]
@@ -197,6 +198,7 @@ def count_runs_across_frames(
             n0, n1 = frame_lbl.get(round(f0, 3), i + 1), frame_lbl.get(round(f1, 3), i + 2)
             bays[(min(n0, n1), max(n0, n1))].append((ov1 - ov0) * u_m)
             bay_across[(min(n0, n1), max(n0, n1))].append(acr)
+            drawn[f"GL{min(n0, n1)}-GL{max(n0, n1)}"].append((acr, ov0, acr, ov1) if num_axis == "y" else (ov0, acr, ov1, acr))
 
     out = []
     widths: dict[str, float] = {}
@@ -224,6 +226,7 @@ def count_runs_across_frames(
         "n_bays": len(out),
         "cleats": cleats,
         "bay_width_m": widths,
+        "drawn": dict(drawn),
     }
 
 
@@ -261,13 +264,14 @@ def count_bracing_diagonals(
         if key in seen:
             continue
         seen.add(key)
-        cands.append((along, l_raw * u_m))
+        cands.append((along, l_raw * u_m, (x1, y1, x2, y2)))
     if len(cands) < 2:
         return None
     typ = statistics.median(c[1] for c in cands)
     keep = [c for c in cands if 0.6 * typ <= c[1] <= 1.6 * typ]
     bays: dict[str, list[float]] = defaultdict(list)
-    for along, lm in keep:
+    drawn: dict[str, list[tuple[float, ...]]] = defaultdict(list)
+    for along, lm, seg in keep:
         lbl = "outside grid"
         for f0, f1 in zip(frames, frames[1:]):
             if f0 <= along <= f1:
@@ -275,11 +279,12 @@ def count_bracing_diagonals(
                 lbl = f"GL{min(n0, n1)}-GL{max(n0, n1)}"
                 break
         bays[lbl].append(round(lm, 3))
+        drawn[lbl].append(seg)
     def _bay_key(k: str) -> tuple[int, str]:
         mm = re.match(r"GL(\d+)", k)
         return (int(mm.group(1)) if mm else 999, k)
 
-    return {"rods": len(keep), "dropped": len(cands) - len(keep), "bays": {k: bays[k] for k in sorted(bays, key=_bay_key)}}
+    return {"rods": len(keep), "dropped": len(cands) - len(keep), "bays": {k: bays[k] for k in sorted(bays, key=_bay_key)}, "drawn": dict(drawn)}
 
 
 def _bubble_coord(ctx: dict[str, Any], grids: dict[str, Any]) -> list[float]:

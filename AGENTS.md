@@ -15,6 +15,9 @@ asks for a steel take-off, follow **`skills/steel-mto/SKILL.md`** step by step. 
 6. Cross-check the engine vs review table, fix, re-run, then report honestly
    (CHECK / ASSUMED rows, open questions).
 
+For a **3D checking view** run `python mto.py view3d mto.json --out model.html` (see the skill): never
+invent positions, and report what is not shown.
+
 Ask the user every decision as a **multiple-choice question** (pop-up if your tool has one, otherwise
 numbered options). Comparing with a finished MTO is **optional**: never ask for one before the take-off
 is done.

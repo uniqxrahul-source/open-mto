@@ -597,6 +597,7 @@ def _count_schedule_marks(
     grids = detect_grids(ctx)
     seen: list[tuple[float, float, str]] = []
     groups: Counter[tuple[str, str, str, float]] = Counter()
+    drawn: dict[tuple[str, str, str, float], list[tuple[float, ...]]] = defaultdict(list)  # for the 3D view
     used: set[str] = set()
     max_d = 2.0 / max(u_m, 1e-6)
     votes: dict[str, list[bool]] = defaultdict(list)
@@ -636,9 +637,11 @@ def _count_schedule_marks(
             for (l0, p0), (l1, p1) in zip(lines, lines[1:]):
                 if p0 <= pos <= p1:
                     length, bay = round(abs(p1 - p0) * u_m, 3), f"{l0}-{l1}"
+                    drawn[(mk, prof, bay, length)].append((p0, ty, p1, ty) if horiz else (tx, p0, tx, p1))
                     break
         if length is None and best is not None and best_d <= max_d:
             length, bay = round(best[4] * u_m, 3), "measured"
+            drawn[(mk, prof, bay, length)].append(tuple(best[:4]))
         if length is None:
             length, bay = 6.0, "default 6.0m - check"
         groups[(mk, prof, bay, length)] += 1
@@ -655,6 +658,7 @@ def _count_schedule_marks(
                 "qty": n,
                 "length_m": length,
                 "remarks": f"Mark {mk} x{n} counted on plan, bay {bay} (grid c/c - web connection: no deduction; flange: deduct h/2 - check)",
+                "at": {"sheet": lay, "on": "floor", "segs": drawn[(mk, prof, bay, length)]},
             }
         )
     return rows, used
@@ -667,7 +671,12 @@ def _in_box(x: float, y: float, boxes: list[tuple[str, float, float, float, floa
     return False
 
 
-def _measure_elevation_column_heights(elev_vps: list[dict[str, Any]], db_records: dict[str, dict[str, Any]]) -> dict[str, list[float]]:
+def _measure_elevation_column_heights(
+    elev_vps: list[dict[str, Any]],
+    db_records: dict[str, dict[str, Any]],
+    drawn: dict[str, list[tuple[str, tuple[float, ...]]]] | None = None,
+) -> dict[str, list[float]]:
+    """Column heights by profile. `drawn` (3D view only) also receives each measured line and its sheet."""
     heights: dict[str, list[float]] = defaultdict(list)
     for vp in elev_vps:
         u_m = vp["unit_to_m"]
@@ -682,13 +691,15 @@ def _measure_elevation_column_heights(elev_vps: list[dict[str, Any]], db_records
         for tx, ty, raw in vp["texts"]:
             for _, canon, rec in _extract_profile_tokens(raw, db_records, sheet_role="ELEVATION"):
                 if any(k in canon.upper() for k in ("UC ", "UKC ", "SHS 120", "UB 457", "UB 254")):
-                    best_d, best_l = float("inf"), None
+                    best_d, best_l, best_s = float("inf"), None, None
                     for sx1, sy1, sx2, sy2, l_raw, _ in v_segs:
                         d = _pt_to_seg_dist(tx, ty, sx1, sy1, sx2, sy2)
                         if d < best_d:
-                            best_d, best_l = d, l_raw * u_m
+                            best_d, best_l, best_s = d, l_raw * u_m, (sx1, sy1, sx2, sy2)
                     if best_l is not None and best_d <= max_d:
                         heights[canon].append(round(best_l, 3))
+                        if drawn is not None:
+                            drawn.setdefault(canon, []).append((vp["layout"], best_s))
     return dict(heights)
 
 
@@ -725,6 +736,7 @@ def _compute_anchor_plan_members(
         seen_pos: list[tuple[float, float, str]] = []
         col_mark_groups: Counter[tuple[str, str]] = Counter()
         bp_letter_counts: Counter[str] = Counter()
+        mark_xy: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)  # for the 3D view
 
         for mx, my, mk in mark_pts:
             if any(sm == mk and math.hypot(mx - sx, my - sy) * u_m < 0.6 for sx, sy, sm in seen_pos):
@@ -737,6 +749,7 @@ def _compute_anchor_plan_members(
                 if d < best_d and d <= 2.5:
                     best_d, best_bp = d, bp
             col_mark_groups[(mk, best_bp)] += 1
+            mark_xy[(mk, best_bp)].append((mx, my))
             if best_bp:
                 bp_letter_counts[best_bp] += 1
 
@@ -772,6 +785,7 @@ def _compute_anchor_plan_members(
                         "qty": cnt,
                         "length_m": col_len,
                         "remarks": f"Mark {mk} (Base Plate '{bp or '?'}') counted on Anchor Plan; height {'from Elevation' if hs else 'default 7.6m'}",
+                        "at": {"sheet": lay, "on": "ground", "pts": list(mark_xy[(mk, bp)]), "beside": prof != max(mark_map.get(mk) or [prof], key=lambda q: (lookup_profile(db_records, q) or {}).get("unit_wt") or 0.0)},
                     }
                 )
 
@@ -788,6 +802,7 @@ def _compute_anchor_plan_members(
                             "qty": bp_cnt,
                             "length_m": round(bp_info["length_m"], 3),
                             "remarks": f"Base Plate Detail '{bp_lbl}' x {bp_cnt} column footings",
+                            "at": {"sheet": lay, "on": "ground", "pts": [q for (_, b), pp in mark_xy.items() if b == bp_lbl for q in pp]},
                         }
                     )
                 ab_info = ab_specs.get(bp_lbl)
@@ -956,7 +971,8 @@ def _run_workflow_on_contexts(
     # Step 3: Elevation Column Heights + Anchor Plan Columns & Base Plates
     elev_vps = [v for v in vp_contexts if v["role"] == "ELEVATION"]
     anchor_vps = [v for v in vp_contexts if v["role"] == "ANCHOR_PLAN"]
-    elev_heights = _measure_elevation_column_heights(elev_vps, db_records)
+    column_lines: dict[str, list[tuple[str, tuple[float, ...]]]] = {}
+    elev_heights = _measure_elevation_column_heights(elev_vps, db_records, column_lines)
     ap_rows, ap_ab, anchor_cols_seen = _compute_anchor_plan_members(anchor_vps, schedules, elev_heights, db_records, assump)
     all_mto_rows.extend(ap_rows)
     all_ab_rows.extend(ap_ab)
@@ -1040,6 +1056,7 @@ def _run_workflow_on_contexts(
         local_counts: Counter[tuple[str, int, str, str, str]] = Counter()
         local_lens: dict[tuple[str, str, str], list[float]] = defaultdict(list)
         sheet_lens: dict[tuple[str, str], list[float]] = defaultdict(list)
+        local_segs: dict[tuple[str, str, str], list[tuple[float, ...]]] = defaultdict(list)  # for the 3D view
         lay_sites = [(hx, hy) for hl, hx, hy in haunch_sites if hl == lay]
 
         view_txt: dict[str, list[tuple[float, float, str]]] = defaultdict(list)
@@ -1116,6 +1133,7 @@ def _run_workflow_on_contexts(
                 if best_seg is not None and best_d <= max_d:
                     lv = round(best_seg[4] * u_m, 3)
                     local_lens[(sub_title, canon, role)].append(lv)
+                    local_segs[(sub_title, canon, role)].append(tuple(best_seg[:4]))
                     sheet_lens[(canon, role)].append(lv)
                 local_counts[(sub_title, sub_mult, sub_lbl, canon, role)] += 1
                 if role == "Column" and not is_side:
@@ -1233,6 +1251,7 @@ def _run_workflow_on_contexts(
                     "length_m": avg_l,
                     "remarks": (f"{sub_lbl} ({sub_mult} frames x {raw_cnt})" if sub_mult > 1 else f"Measured on {sub_title}")
                     + (" | lengths not measured - default 8.0m, check" if not lens else ""),
+                    "at": {"sheet": lay, "on": "elevation", "view": sub_title, "segs": local_segs[(sub_title, canon, role)]},
                 }
             )
             elev_rows_added += 1
@@ -1287,6 +1306,7 @@ def _run_workflow_on_contexts(
         max_d = max(4.0 / max(u_m, 1e-4), 0.08 * min(mvp["vw"], mvp["vh"]))
         mezz_counts: Counter[tuple[str, str]] = Counter()
         mezz_lens: dict[tuple[str, str], list[float]] = defaultdict(list)
+        mezz_segs: dict[tuple[str, str], list[tuple[float, ...]]] = defaultdict(list)  # for the 3D view
 
         # Members labelled by schedule MARK (SJ1 / MB1 / CH): one label = one member
         mark_rows, mark_profiles = _count_schedule_marks(mvp, schedules, db_records)
@@ -1315,13 +1335,14 @@ def _run_workflow_on_contexts(
                     mezz_counts[(canon, role)] += 2 if "DOUBLE" in raw.upper() else 1
                     mezz_lens[(canon, role)].append(float(rec["default_length_m"]))
                     continue
-                best_d, best_l = float("inf"), None
+                best_d, best_l, best_s = float("inf"), None, None
                 for sx1, sy1, sx2, sy2, l_raw, _ in mvp["struct_segs"]:
                     d = _pt_to_seg_dist(tx, ty, sx1, sy1, sx2, sy2)
                     if d < best_d:
-                        best_d, best_l = d, l_raw * u_m
+                        best_d, best_l, best_s = d, l_raw * u_m, (sx1, sy1, sx2, sy2)
                 if best_l is not None and best_d <= max_d and 1.0 <= best_l <= 25.0:
                     mezz_lens[(canon, role)].append(round(best_l, 3))
+                    mezz_segs[(canon, role)].append(best_s)
                 mezz_counts[(canon, role)] += 1
 
         for (canon, role), cnt in mezz_counts.items():
@@ -1336,6 +1357,7 @@ def _run_workflow_on_contexts(
                     "qty": cnt,
                     "length_m": avg_l,
                     "remarks": f"Mezzanine {'3D plate/angle dim' if role.endswith(('Plate', 'Angle')) else 'framing'}",
+                    "at": {"sheet": lay, "on": "floor", "segs": mezz_segs[(canon, role)]},
                 }
             )
 
@@ -1455,6 +1477,7 @@ def _run_workflow_on_contexts(
                             + (f"; plan shows only every {k_fill}nd line - qty = frame width / note '@ {m_sp.group(1)} mm max spacing' + 1 - CHECK" if k_fill > 1 else "")
                             + "); on top of rafters, c/c frames, end bays to line end"
                             + (f" +{lap_m}m lap" if lap_m > 0 else ""),
+                            "at": {"sheet": lay, "on": "roof", "segs": runs["drawn"].get(bay_lbl, [])},
                         }
                     )
                 geo_purlin_done.add(prof)
@@ -1524,6 +1547,7 @@ def _run_workflow_on_contexts(
                             "qty": len(lens) * rod_mult,
                             "length_m": round(statistics.mean(lens), 3),
                             "remarks": f"{bay_lbl}: {len(lens)} X-bracing diagonals drawn on plan" + (" x 2 (double rod)" if rod_mult == 2 else "") + ", work point to work point",
+                            "at": {"sheet": lay, "on": "roof", "segs": br["drawn"][bay_lbl] * rod_mult},
                         }
                     )
                 geo_purlin_done.add(bprof)
@@ -1782,6 +1806,7 @@ def _run_workflow_on_contexts(
         "workflow_steps": workflow_steps,
         "discrepancies": discrepancies,
         "assumptions": assump,
+        "column_lines": column_lines,  # taken off again by _extract_cad_takeoff_workflow (3D view)
     }
 
 
@@ -1828,4 +1853,8 @@ def _extract_cad_takeoff_workflow(
     has_rich = any(v["role"] in ("ANCHOR_PLAN", "ELEVATION", "MEZZANINE", "ROOF", "STAIRCASE") for v in vp_contexts)
     if not has_rich or len(vp_contexts) < 3:
         return None
-    return _run_workflow_on_contexts(vp_contexts, excluded_names, db_records, assump, file_reports, notes)
+    out = _run_workflow_on_contexts(vp_contexts, excluded_names, db_records, assump, file_reports, notes)
+    from engine.positions import locate_members
+
+    out["model"] = locate_members(out["steel_rows"], vp_contexts, db_records, out.pop("column_lines"))  # also takes the raw "at" data off the rows
+    return out

@@ -24,6 +24,8 @@ out/
 # results (mto.json, review.json ...) hold job data; only the section database is shared
 *.json
 !data/*.json
+*.html
+!engine/viewer/viewer.html
 !tests/fixtures/**
 private_fingerprints.txt
 .env

@@ -636,3 +636,136 @@ def test_compare_totals_do_not_change_and_notes_are_printed(tmp_path):
     assert f"result {want / 1000:.2f} t | reference {want / 1000:.2f} t | 100.0% of total | 100.0% matched" in r.stdout
     assert "PL 30 (all widths): PL 30mm, PL 30x250" in r.stdout
     assert "possible typing slip: UB203X103X23, did you mean UB203X102X23?" in r.stdout
+
+
+# ---- 3D checking view (made-up building: grids 1-3 at 8 m, A-C at 10 m, floor +4.00, eaves +6.00) ----
+
+
+def _tiny_building():
+    plan = [(60.0 + 10.0 * i, 105.0, t) for i, t in enumerate("ABC")] + [(55.0, 100.0 - 8.0 * i, str(i + 1)) for i in range(3)]
+    elev = [(10.0 * i, 205.0, t) for i, t in enumerate("ABC")] + [(25.0, 206.0, "EAVE LEVEL (+6.00M.)"), (25.0, 204.0, "MEZZ. FLOOR (+4.00 M.)")]
+    ctx = {"unit_to_m": 1.0}
+    ctxs = [
+        {**ctx, "layout": "P", "role": "ROOF", "texts": plan},
+        # the rafter is drawn as two faces, 0.45 m apart; its label sits at the lower one
+        {**ctx, "layout": "E", "role": "ELEVATION", "texts": elev, "struct_segs": [(0.0, 206.0, 20.0, 207.0, 20.025, "S"), (0.0, 206.45, 20.0, 207.45, 20.025, "S")]},
+    ]
+
+    def row(mark, profile, qty, length, at=None, remarks=""):
+        r = {"drawing_ref": "S-1", "member_mark": mark, "profile": profile, "grade": "S355", "qty": qty, "length_m": length, "remarks": remarks}
+        return {**r, "at": at} if at else r
+
+    rows = [
+        row("Column", "UC 203x203x46", 2, 6.0, {"sheet": "P", "on": "ground", "pts": [(60.5, 99.5), (80.4, 100.3)]}),
+        # rafter A-C rising from 6 to 7 m, drawn once for frames 1 to 3
+        row("Rafter", "UB 457x191x67", 3, 20.025, {"sheet": "E", "on": "elevation", "view": "FRAME @ GRID (1 TO 3) [E]", "segs": [(0.0, 206.0, 20.0, 207.0)]}),
+        row("Beam", "UB 305x165x40", 1, 10.0, {"sheet": "P", "on": "floor", "segs": [(60.0, 92.0, 70.0, 92.0)]}),
+        row("Purlin", "Z 200x60x20x2", 5, 8.0, {"sheet": "P", "on": "roof", "segs": [(60.0, 100.0, 60.0, 92.0), (80.0, 100.0, 80.0, 92.0)]}, "CHECK"),
+        row("End Plate", "PL 20x200", 6, 0.4),
+    ]
+    return rows, ctxs
+
+
+def test_positions_come_from_grids_and_written_levels():
+    from engine.positions import _title_grids, locate_members
+
+    assert _title_grids("FRAME @ GRID (3 TO 8) [P3]") == ["3", "4", "5", "6", "7", "8"]
+    assert _title_grids("RIGID FRAME ELEVATION @ GL. 4,5,13 [L (1)]") == ["4", "5", "13"]
+    assert _title_grids("SIDE WALL ELEVATION @ GL. G. [L (14)]") == ["G"]
+
+    rows, ctxs = _tiny_building()
+    counted = [(r["qty"], r["length_m"], r["profile"]) for r in rows]
+    records = load_catalog().records
+    depth = lookup_profile(records, "UB 457x191x67")["H_mm"] / 1000.0
+    # column lines on the elevation: feet 0.3 m below 0.00, the one at grid C reaches higher
+    model = locate_members(rows, ctxs, records, {"UC 203x203x46": [("E", (0.0, 199.7, 0.0, 205.7)), ("E", (20.0, 199.7, 20.0, 206.2))]})
+    assert [(r["qty"], r["length_m"], r["profile"]) for r in rows] == counted and not any("at" in r for r in rows)
+    assert model["grids"] == {"numbered": [["1", 0.0], ["2", 8.0], ["3", 16.0]], "lettered": [["A", 0.0], ["B", 10.0], ["C", 20.0]]}
+    got = {i: [m for m in model["members"] if m["row"] == i] for i in range(5)}
+    assert [(m["a"], m["b"]) for m in got[0]] == [([0.0, -0.3, 0.0], [0.0, 5.7, 0.0]), ([20.0, -0.3, 0.0], [20.0, 6.2, 0.0])]
+    # top of the section on the drawn upper face, not its middle on the lower one
+    mid = 6.45 - depth / 2.0
+    assert [m["a"][2] for m in got[1]] == [0.0, 8.0, 16.0]
+    assert all(abs(m["a"][1] - mid) < 0.002 and abs(m["b"][1] - mid - 1.0) < 0.002 for m in got[1])
+    assert abs(got[2][0]["a"][1] - (4.0 - lookup_profile(records, "UB 305x165x40")["H_mm"] / 2000.0)) < 0.002  # top at +4.00
+    # two of five purlins are drawn: all five, evenly spaced on the slope, marked approximate
+    # and each sits on the rafter (half its own 200 mm depth above the top face)
+    assert [m["a"][0] for m in got[3]] == [0.0, 5.0, 10.0, 15.0, 20.0]
+    assert all(abs(m["a"][1] - (6.55 + m["a"][0] / 20.0)) < 0.002 for m in got[3])
+    assert all(m["approx"] for m in got[3]) and not got[1][0]["approx"]
+    assert got[4] == []  # no drawn position: not placed
+
+
+def test_positions_follow_grid_lines_a_bent_frame_and_the_column_tops():
+    from engine.positions import locate_members
+
+    records = load_catalog().records
+    rows, ctxs = _tiny_building()
+    plan, elev = ctxs
+    # every bubble text sits beside its grid line: 0.4 m on plan and on the elevation
+    plan["texts"] = [(x - 0.4, y, t) if t in "ABC" else (x, y + 0.4, t) for x, y, t in plan["texts"]]
+    elev["texts"] = [(x - 0.4, y, t) if t in "ABC" else (x, y, t) for x, y, t in elev["texts"]]
+    # grid lines; frame 3 is drawn bent on the roof plan (0 to 3 m off its grid line), frames 1 and 2 straight
+    plan["struct_segs"] = [(60.0 + 10.0 * i, 104.0, 60.0 + 10.0 * i, 80.0, 24.0, "G") for i in range(3)]
+    plan["struct_segs"] += [(56.0, 100.0 - 8.0 * i, 85.0, 100.0 - 8.0 * i, 29.0, "G") for i in range(3)]
+    plan["struct_segs"] += [(60.0, 100.0, 80.0, 100.0, 20.0, "R"), (60.0, 92.0, 80.0, 92.0, 20.0, "R"), (60.0, 84.0, 80.0, 87.0, 20.2, "R")]
+    elev["struct_segs"] += [(10.0 * i, 204.5, 10.0 * i, 199.7, 4.8, "G") for i in range(3)]
+    # wall at grid A: beam between columns 1 and 2, top level with the column tops drawn there (+6.30)
+    wall = [(8.0 * i - 0.4, 205.0, str(i + 1)) for i in range(3)] + [(25.0, 206.0, "EAVE LEVEL (+6.00M.)"), (25.0, 204.0, "FLOOR (+4.00 M.)")]
+    # a level note repeated beside its line must not move the 0.00 line
+    wall += [(3.0 * k, 203.7, "S.S.L.(+4.00M.)") for k in range(6)]
+    beam = lookup_profile(records, "UB 305x165x40")["H_mm"] / 1000.0
+    segs = [(8.0 * i, 206.3, 8.0 * i, 199.7, 6.6, "C") for i in range(3)] + [(0.5, 206.3, 7.5, 206.3, 7.0, "B"), (0.5, 206.3 - beam, 7.5, 206.3 - beam, 7.0, "B")]
+    ctxs.append({"unit_to_m": 1.0, "layout": "W", "role": "ELEVATION", "texts": wall, "struct_segs": segs})
+    rows.append({**rows[2], "at": {"sheet": "W", "on": "elevation", "view": "SIDE WALL ELEVATION @ GL. A [W]", "segs": [(0.5, 206.3 - beam, 7.5, 206.3 - beam)]}})
+
+    model = locate_members(rows, ctxs, records, {"UC 203x203x46": [("E", (0.0, 199.7, 0.0, 205.7)), ("E", (20.0, 199.7, 20.0, 206.2))]})
+    assert model["grids"] == {"numbered": [["1", 0.0], ["2", 8.0], ["3", 16.0]], "lettered": [["A", 0.0], ["B", 10.0], ["C", 20.0]]}
+    raf = [m for m in model["members"] if m["row"] == 1]
+    assert [(m["a"][0], m["a"][2], m["b"][0], m["b"][2]) for m in raf] == [(0.0, 0.0, 20.0, 0.0), (0.0, 8.0, 20.0, 8.0), (0.0, 16.0, 20.0, 13.0)]
+    (w,) = [m for m in model["members"] if m["row"] == 5]
+    assert (w["a"][0], w["a"][2], w["b"][2]) == (0.0, 0.5, 7.5)
+    assert abs(w["a"][1] + beam / 2.0 - 5.7) < 0.002 and w["approx"]  # level with the placed column, not 0.6 m above it
+
+
+def test_view3d_reports_what_is_not_shown_and_takes_agent_placements(tmp_path):
+    import json
+    import subprocess
+
+    from engine.positions import locate_members
+    from engine.view3d import build_view
+
+    records = load_catalog().records
+    rows, ctxs = _tiny_building()
+    result = {"steel_rows": rows, "model": locate_members(rows, ctxs, records)}
+    v = build_view(result, records)
+    assert [(m["type"], m["qty"], m["of"]) for m in v["missing"]] == [("End Plate", 6, 6)] and v["over"] == []
+    want = sum(r["qty"] * r["length_m"] * lookup_profile(records, r["profile"])["unit_wt"] for r in rows)
+    assert abs(v["total_kg"] - want) < 1.0
+    assert abs(v["total_kg"] - v["shown_kg"] - v["missing"][0]["kg"]) < 0.3
+    assert {m["st"] for m in v["members"] if m["t"] == "Purlin"} == {"check"}
+
+    pl = {"members": [
+        {"type": "End Plate", "profile": "PL 20x200", "from": ["A", 5.8, "1"], "to": ["A", 6.2, "1"], "frames": "1-3", "source": "S-2"},
+        {"type": "Girt", "profile": "Z 250x75x2", "from": ["A+0.2", 1.5, "1"], "to": ["A+0.2", 1.5, "2"], "count": 2, "step": [0, 1.5, 0]},
+    ]}
+    v = build_view(result, records, pl)
+    assert [(m["type"], m["qty"]) for m in v["missing"]] == [("End Plate", 3)]
+    assert v["over"] == [{"type": "Girt", "profile": "Z 250x75x2", "n": 2, "of": 0, "kg": 0}]  # not in the MTO: reported
+    girts = [m for m in v["members"] if m["t"] == "Girt"]
+    assert [m["a"] for m in girts] == [[0.2, 1.5, 0.0], [0.2, 3.0, 0.0]] and girts[0]["st"] == "extra"
+    try:
+        build_view(result, records, {"members": [{"type": "Beam", "profile": "UB 305x165x40", "from": ["K", 0, "1"], "to": ["A", 0, "1"]}]})
+        raise AssertionError("an unknown grid must be refused")
+    except ValueError as e:
+        assert "placements member 1" in str(e) and "'K'" in str(e)
+
+    rows[0]["remarks"] = "</script><b>x"  # drawing text must not break out of the page
+    (tmp_path / "mto.json").write_text(json.dumps(result), encoding="utf-8")
+    cli = [sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mto.py")]
+    r = subprocess.run(cli + ["view3d", str(tmp_path / "mto.json"), "--out", str(tmp_path / "m.html")], capture_output=True, text=True, check=True)
+    assert "End Plate" in r.stdout
+    page = (tmp_path / "m.html").read_text(encoding="utf-8")
+    assert "</script><b>x" not in page and "UB 457x191x67" in page and "/*DATA*/" not in page and "<script src" not in page
+    r = subprocess.run(cli + ["view3d", "--example"], capture_output=True, text=True, check=True)
+    assert build_view({"steel_rows": rows, "model": None}, records, json.loads(r.stdout))["members"]

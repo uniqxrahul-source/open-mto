@@ -62,12 +62,24 @@ When the agent needs a decision, it asks you a multiple-choice question.
 **Optional:** if you have your own finished MTO for the same job, you can ask the agent to compare:
 `python mto.py compare mto.json your_mto.xlsx`.
 
+## 3D checking view (optional)
+Ask your agent: *"Make the 3D view of this MTO."* You get one HTML file that opens offline in any
+browser. Turn it, hide member types, search a section, or click a member to see its MTO row and drawing.
+
+- Members stand where the **drawings** show them (grids, drawn lines, written levels), not where a
+  program guessed. Approximate positions are marked.
+- It always says how much steel is **not** shown and lists it with its tonnes.
+- DXF drawings place most of the main steel automatically. For PDFs the agent usually has to place
+  the frames from the sheets.
+- It is for checking the take-off by eye. Sections are simplified and joints are not detailed.
+
 ## The command-line tool on its own
 ```
 python mto.py inspect  drawings/                 # sheets, scale, frames, grids, labels
 python mto.py render   drawings/ --out review/   # images (light / full) and DXF sheet texts
 python mto.py takeoff  drawings/ --out mto.xlsx  # engine take-off (+ mto.json)
 python mto.py compare  mto.json finished_mto.xlsx
+python mto.py view3d   mto.json --out model.html # 3D checking view (offline HTML)
 python mto.py schema                             # review.json format
 ```
 
@@ -93,4 +105,4 @@ Estimators, engineers and AI researchers are welcome - see `CONTRIBUTING.md`. Th
 from steel into other trades (civil / building take-off) as trade modules: `docs/ROADMAP.md`.
 
 ## Licence
-MIT - see `LICENSE`.
+MIT - see `LICENSE`. The 3D view includes three.js (MIT, `engine/viewer/THREE_LICENSE.txt`).

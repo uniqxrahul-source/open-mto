@@ -82,6 +82,28 @@ This is **optional**. The take-off is complete without it.
 - If the user gives a finished MTO early, do not open it until your own Excel is done; otherwise the
   comparison proves nothing.
 
+## Optional: 3D checking view
+
+Do this when the user asks for a 3D view. After the report you may offer it once (multiple choice).
+1. `python mto.py view3d mto.json --out model.html` - one HTML file that opens offline in any browser.
+   It shows the members the engine could locate and lists, with tonnes, what it could not.
+   The result must come from `takeoff` of this version (older `mto.json` files hold no positions).
+2. Read the "Not shown" list. For the heavy items, find their position **on the drawings** and write
+   `placements.json` (format: `python mto.py view3d --example`), then run again with
+   `--placements placements.json`.
+   - A point is `[across, height, along]`: a lettered grid or metres, metres above 0.00, a numbered grid
+     or metres. `"B+1.5"` is 1.5 m past grid B. `"frames": "3-8"` repeats a member on those grids;
+     `"count"` with `"step"` repeats it at a spacing.
+   - Use the same member type and profile as the MTO row, so it is matched with that row.
+   - `"replace_engine": ["Rafter"]` drops the engine's own rafters when you place them all yourself.
+   - PDFs, especially scanned or SHX ones, often give few engine positions: expect to place the frames.
+3. **Never invent a position** to make the model look complete. If the drawing shows the member but not
+   its exact place, set `"approx": true`. If you do not know, leave it in the "not shown" list.
+4. Look at the model (or its numbers) for gaps, members on top of each other, wrong levels, and the
+   `CHECK: ... in 3D, ... in the MTO` lines. Fix the review file and the take-off, not only the picture.
+5. Tell the user how many tonnes are shown, how many are not, and what is approximate. The view never
+   changes the MTO, and it is a checking model, not a fabrication model.
+
 ## Do not
 - Do not merge different members into long runs or multiply frames x bays when bays differ.
 - Do not invent members without evidence on the drawings; mark estimates as such.

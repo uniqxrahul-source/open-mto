@@ -36,6 +36,7 @@ Thank you! This project needs two kinds of people:
 - `engine/pdf_contexts.py`, `engine/ocr_fallback.py`, `engine/vector_scale.py` - PDF / OCR / scale.
 - `engine/grid_geometry.py` - grids, bay-by-bay runs, bracing, dimension-chain scale.
 - `engine/catalog.py`, `engine/parametric.py` - section lookup and parametric weights.
+- `engine/positions.py`, `engine/view3d.py`, `engine/viewer/` - member positions and the 3D checking view.
 - `engine/review.py` - agent review-file format (`review.json`), engine vs review comparison.
 - `mto.py` - the command-line tool agents run. There is no website: the AI agent is the interface.
 
