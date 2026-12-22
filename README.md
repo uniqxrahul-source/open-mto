@@ -8,13 +8,26 @@ Put DXF or PDF drawings in a folder and ask your agent for the take-off. The age
 missed, and writes an Excel MTO: members, sections, quantities, lengths, unit weights (with formulas),
 tonnage, plates, anchor bolts and deck.
 
-No website, no account, no extra service. Everything runs on your own PC with the AI plan you
-already have; your drawings stay on your PC.
+No website, no account, no extra service: it uses the AI plan you already have.
 
-> **Status: early.** On the two real jobs it was developed on, it reached 87-98% of a professional
-> estimator's tonnage. On new drawings the engine alone can be much lower (30-40% on hard, unusual
-> drawings); the agent review step is what closes that gap. Always check the rows marked
-> CHECK / ASSUMED before you use a result.
+> **Privacy:** the engine runs entirely on your PC. In the review step, your AI agent looks at the
+> sheet images and text, so those **are sent to your AI provider**. For confidential drawings, check
+> that this is allowed, or run the engine alone (`python mto.py takeoff`).
+
+## Accuracy so far (engine alone, against a professional estimator's finished MTO)
+
+| Job | Drawings | Total tonnage | Matched by section | Missed | Over-counted |
+|---|---|---|---|---|---|
+| A - portal shed with mezzanine | DXF | 98.8% | **97.8%** | 5.4 t | 2.6 t |
+| B - portal shed, 17 frames | SHX PDF (OCR) | 98.8% | **86.5%** | 27.7 t | 25.2 t |
+| C - office building, one sheet | vector PDF | **175%** | 94.5% | 3.1 t | 44.9 t |
+
+- A and B are the jobs the engine was **developed on**, so expect less on a new drawing.
+- C was not tuned: repeated labels are counted twice, which is why the total is far too high.
+- The full workflow (engine **plus** agent review) has not been measured yet. If you test it on a
+  job with a finished MTO, please share the `compare` result in an issue - numbers only, no drawings.
+
+Always check the rows marked CHECK / ASSUMED before you use a result.
 
 ## Set up (once)
 ```

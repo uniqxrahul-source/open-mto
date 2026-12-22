@@ -21,8 +21,9 @@ Read `docs/RULES.md` before you start. Those are the estimator's rules; they win
 
 1. **Set up and collect.** If `pip install -r requirements.txt` has not been run, set up a virtual
    environment in the repo (`python -m venv .venv`, install into it) and use that Python for
-   `mto.py`. Put the drawings in one folder (DXF preferred; PDF and SHX PDF work). Never send the
-   drawings anywhere else.
+   `mto.py`. Put the drawings in one folder (DXF preferred; PDF and SHX PDF work). Do not upload the
+   drawings to any other site or service. If the user says they are confidential, remind them that
+   the images you open go to the AI provider, and ask before the review step.
 2. **Inspect:** `python mto.py inspect <folder>` - read the sheet list, roles, frame views (with
    frame counts), grids, section labels, and the UNREADABLE labels.
 3. **Render:** `python mto.py render <folder> --out review --mode light` (or `--mode full`).

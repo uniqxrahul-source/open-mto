@@ -540,3 +540,17 @@ def test_cli_inspect_takeoff_compare(tmp_path):
     assert "100.0% matched by profile" in r.stdout
     r = subprocess.run(cli + ["schema"], capture_output=True, text=True, check=True)
     assert json.loads(r.stdout)["required"][0] == "project_summary"
+
+
+def test_compare_uses_the_reference_sheets_own_unit_weight(tmp_path):
+    import mto
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "MTO"
+    ws.append(["ITEM", "Ref", "PROFILE", "QTY", "LENGTH", "UNIT WT."])
+    ws.append(["Det A", "", "PL 30mm", 102, 1.18, 47.1])  # no width: must not be looked up
+    ws.append(["Frame", "", "UC 203x203x46", 4, 6.43, None])  # no weight: database is used
+    path = tmp_path / "ref.xlsx"
+    wb.save(path)
+    assert mto._read_mto_xlsx(str(path)) == [("PL 30mm", 102.0, 1.18, 47.1), ("UC 203x203x46", 4.0, 6.43, 0.0)]

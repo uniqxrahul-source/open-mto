@@ -210,9 +210,9 @@ def cmd_takeoff(a: argparse.Namespace) -> None:
             print(f"  {c['profile']:32s} engine {c['engine_kg'] / 1000:7.2f} t | review {c['review_kg'] / 1000:7.2f} t  {c['status']}")
 
 
-def _read_mto_xlsx(path: str) -> list[tuple[str, float, float]]:
-    """(profile, qty, length) rows from an MTO workbook: finds the header row containing
-    PROFILE / QTY / LENGTH (first sheet named MTO, else the first sheet). .xls needs xlrd."""
+def _read_mto_xlsx(path: str) -> list[tuple[str, float, float, float]]:
+    """(profile, qty, length, unit weight) rows from an MTO workbook; unit weight is 0 when the
+    sheet has none (or an uncalculated formula). Finds the header row containing PROFILE / QTY / LENGTH (first sheet named MTO, else the first sheet). .xls needs xlrd."""
     rows: list[list[Any]] = []
     if path.lower().endswith(".xls"):
         import xlrd
@@ -234,6 +234,7 @@ def _read_mto_xlsx(path: str) -> list[tuple[str, float, float]]:
                 "p": next(j for j, c in enumerate(cells) if c == "PROFILE"),
                 "q": next(j for j, c in enumerate(cells) if c.startswith("QTY")),
                 "l": next(j for j, c in enumerate(cells) if c.startswith("LENGTH")),
+                "u": next((j for j, c in enumerate(cells) if c.startswith("UNIT W")), None),
             }
             hdr_i = i
             break
@@ -246,7 +247,11 @@ def _read_mto_xlsx(path: str) -> list[tuple[str, float, float]]:
         except (TypeError, ValueError, IndexError):
             continue
         if p and q > 0 and ln > 0:
-            out.append((str(p), q, ln))
+            try:
+                uw = float(r[cols["u"]]) if cols["u"] is not None else 0.0
+            except (TypeError, ValueError, IndexError):
+                uw = 0.0
+            out.append((str(p), q, ln, uw))
     return out
 
 
@@ -259,21 +264,23 @@ def cmd_compare(a: argparse.Namespace) -> None:
         r = lookup_profile(cat.records, p)
         return re.sub(r"\s+", "", (r.get("profile") or p).upper()), float(r.get("unit_wt", 0) or 0)
 
-    def load(path: str) -> list[tuple[str, float, float]]:
+    def load(path: str) -> list[tuple[str, float, float, float]]:
         if path.lower().endswith(".json"):
             d = json.load(open(path, encoding="utf-8"))
-            return [(r["profile"], float(r["qty"]), float(r["length_m"])) for r in d["steel_rows"]]
+            return [(r["profile"], float(r["qty"]), float(r["length_m"]), 0.0) for r in d["steel_rows"]]
         return _read_mto_xlsx(path)
 
     mine, ref = defaultdict(float), defaultdict(float)
     for src, acc in ((load(a.result), mine), (load(a.reference), ref)):
-        for p, q, ln in src:
+        for p, q, ln, own_uw in src:
             k, uw = key(p)
-            acc[k] += uw * q * ln
+            # the workbook's own kg/m wins: "PL 30mm" without a width cannot be looked up safely
+            acc[k] += (own_uw or uw) * q * ln
     tot_m, tot_r = sum(mine.values()), sum(ref.values())
     matched = sum(min(mine[k], ref[k]) for k in ref)
     print(f"result {tot_m / 1000:.2f} t | reference {tot_r / 1000:.2f} t | {100 * tot_m / max(tot_r, 1):.1f}% of total | "
           f"{100 * matched / max(tot_r, 1):.1f}% matched by profile")
+    print(f"missed {(tot_r - matched) / 1000:.2f} t | over-counted {(tot_m - matched) / 1000:.2f} t  (read all of these together)")
     for k in sorted(set(mine) | set(ref), key=lambda k: -max(mine[k], ref[k]))[: a.top]:
         print(f"  {k:30s} result {mine[k] / 1000:8.2f} t | reference {ref[k] / 1000:8.2f} t | diff {(mine[k] - ref[k]) / 1000:+8.2f}")
 
