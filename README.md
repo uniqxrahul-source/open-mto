@@ -18,7 +18,7 @@ No website, no account, no extra service: it uses the AI plan you already have.
 
 | Job | Drawings | Total tonnage | Matched by section | Missed | Over-counted |
 |---|---|---|---|---|---|
-| A - portal shed with mezzanine | DXF | 98.8% | **97.8%** | 5.4 t | 2.6 t |
+| A - portal shed with mezzanine | DXF | 99.5% | **98.4%** | 3.8 t | 2.6 t |
 | B - portal shed, 17 frames | SHX PDF (OCR) | 98.8% | **86.5%** | 27.7 t | 25.2 t |
 | C - office building, one sheet | vector PDF | **175%** | 94.5% | 3.1 t | 44.9 t |
 

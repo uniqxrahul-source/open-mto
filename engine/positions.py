@@ -215,6 +215,75 @@ def _height_on(segs: list[tuple[Point, Point]], x: float) -> float | None:
     return best
 
 
+class ColumnLines:
+    """The column lines measured on the frame elevations, by section and place across the building."""
+
+    def __init__(self, ctxs: list[dict[str, Any]], grid: dict[str, Any], column_lines: dict[str, list[tuple[str, tuple[float, ...]]]] | None) -> None:
+        by_sheet = {c["layout"]: c for c in ctxs}
+        self.lines: dict[str, list[tuple[float | None, float, float]]] = defaultdict(list)  # profile -> (x, foot, top)
+        cache: dict[str, tuple[list[float], list[tuple[float, float, float]]]] = {}
+        for prof, drawn in (column_lines or {}).items():
+            for sheet, s in drawn:
+                c = by_sheet[sheet]
+                u = c["unit_to_m"]
+                if sheet not in cache:
+                    cache[sheet] = (_levels(c), _grid_rows(c, grid["let"], 0) if grid["let"] else [])
+                zeros, rows_x = cache[sheet]
+                ys = sorted((s[1] * u, s[3] * u))
+                base = _zero_below(zeros, ys)
+                if base is None or not -1.5 <= ys[0] - base <= 1.5:
+                    continue
+                x = None
+                if rows_x:
+                    _, off, sign = min(rows_x, key=lambda b: abs(b[0] - statistics.mean(ys)))
+                    x = sign * (s[0] + s[2]) / 2.0 * u + off
+                self.lines[prof].append((x, ys[0] - base, ys[1] - base))
+        feet = [q[1] for v in self.lines.values() for q in v]
+        self.foot = statistics.median(feet) if feet else 0.0
+        self.tall = [q for v in self.lines.values() for q in v if q[0] is not None and q[2] - q[1] >= 5.0]
+
+    def at(self, profile: str, x: float, length: float) -> tuple[float, float] | None:
+        """(foot, top) of the line drawn for this section at x. A column without its own line takes that
+        of a full-height column beside it. `length` is the section's average, so 20 % either way is allowed."""
+        own = [q for q in self.lines.get(profile, []) if q[0] is not None]
+        for src in (own, self.tall):
+            pool = [q for q in src if abs(q[0] - x) <= 1.2 and abs(q[2] - q[1] - length) <= 0.2 * length]
+            if pool:
+                near = min(abs(q[0] - x) for q in pool)
+                same = [q for q in pool if abs(q[0] - x) <= near + 0.3]
+                return statistics.median(q[1] for q in same), statistics.median(q[2] for q in same)
+        return None
+
+
+def column_length_finder(ctxs: list[dict[str, Any]], column_lines: dict[str, list[tuple[str, tuple[float, ...]]]]):
+    """f(sheet, mark point, profile, average length) -> length drawn for the column at that place, or
+    None when it cannot be told (no readable lettered grids, no line there)."""
+    grid = _master_grid(ctxs) if column_lines else None
+    if not grid or not grid["let"]:
+        return lambda sheet, pt, profile, average: None
+    drawn = ColumnLines(ctxs, grid, column_lines)
+    by_sheet = {c["layout"]: c for c in ctxs}
+    axes: dict[str, tuple[int, float, float] | None] = {}
+
+    def find(sheet: str, pt: tuple[float, float], profile: str, average: float) -> float | None:
+        if sheet not in axes:
+            axes[sheet] = None
+            for k in (0, 1):
+                rows = _grid_rows(by_sheet[sheet], grid["let"], k)
+                if rows:
+                    axes[sheet] = (k, rows[0][1], rows[0][2])
+                    break
+        if axes[sheet] is None:
+            return None
+        k, off, sign = axes[sheet]
+        x = sign * pt[k] * by_sheet[sheet]["unit_to_m"] + off
+        gx = min(grid["let"].values(), key=lambda g: abs(g - x))  # the mark is written beside its column
+        ft = drawn.at(profile, gx if abs(gx - x) <= 1.6 else x, average)
+        return round(ft[1] - ft[0], 3) if ft else None
+
+    return find
+
+
 def _drawn_bend(a: Point, b: Point, plan: list[tuple[float, float, float, float]], others: list[float]) -> tuple[float, float] | None:
     """An elevation shows a frame straight even when it is bent on plan. If the roof plan draws this
     rafter (same ends across the building) off its grid line, return its two positions along the building."""
@@ -371,24 +440,8 @@ def locate_members(
     walls = [m for m in members if "wall" in m]
 
     # --- columns and base plates on the anchor plan; their feet and tops as drawn on the elevations
-    lines: dict[str, list[tuple[float | None, float, float]]] = defaultdict(list)  # profile -> (x, foot, top)
-    for prof, drawn in (column_lines or {}).items():
-        for sheet, s in drawn:
-            c = by_sheet[sheet]
-            u = c["unit_to_m"]
-            ys = sorted((s[1] * u, s[3] * u))
-            base = _zero_below(_levels(c), ys)
-            if base is None or not -1.5 <= ys[0] - base <= 1.5:
-                continue
-            rows_x = _grid_rows(c, grid["let"], 0) if grid["let"] else []
-            x = None
-            if rows_x:
-                _, off, sign = min(rows_x, key=lambda b: abs(b[0] - statistics.mean(ys)))
-                x = sign * (s[0] + s[2]) / 2.0 * u + off
-            lines[prof].append((x, ys[0] - base, ys[1] - base))
-    feet = [q[1] for v in lines.values() for q in v]
-    foot_all = statistics.median(feet) if feet else 0.0
-    tall = [(x, foot, top) for v in lines.values() for x, foot, top in v if x is not None and top - foot >= 5.0]
+    drawn_columns = ColumnLines(ctxs, grid, column_lines)
+    foot_all = drawn_columns.foot
     for i, r, at in raw:
         if not at or at["on"] != "ground":
             continue
@@ -421,20 +474,10 @@ def locate_members(
                 half = r["length_m"] / 2.0
                 add(i, r, "ground", (x - half, foot_all, z), (x + half, foot_all, z), not snap)
                 continue
-            # the line drawn for this column: same section and place across the building; a column
-            # without its own line takes that of a full-height column beside it
             length = float(r["length_m"])
-            own = [q for q in lines.get(r["profile"], []) if q[0] is not None]
-            pool: list[tuple[float, float, float]] = []
-            for src in (own, tall):  # the row holds an average length, so allow for a taller or shorter one
-                pool = pool or [q for q in src if abs(q[0] - x) <= 1.2 and abs(q[2] - q[1] - length) <= 0.2 * length]
-            if pool:
-                near = min(abs(q[0] - x) for q in pool)
-                same = [q for q in pool if abs(q[0] - x) <= near + 0.3]
-                foot, top = statistics.median(q[1] for q in same), statistics.median(q[2] for q in same)
-            else:
-                foot, top = foot_all, foot_all + length
-            add(i, r, "ground", (x, foot, z), (x, top, z), not snap or not pool)
+            ft = drawn_columns.at(r["profile"], x, length)
+            foot, top = ft or (foot_all, foot_all + length)
+            add(i, r, "ground", (x, foot, z), (x, top, z), not snap or not ft)
 
     # a wall beam drawn level with the column tops stays level with the placed columns, also when the wall
     # elevation and the frame elevation write different column heights

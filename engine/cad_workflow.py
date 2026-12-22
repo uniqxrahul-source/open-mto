@@ -9,11 +9,12 @@ import os
 import re
 import statistics
 import tempfile
-from typing import Any
+from typing import Any, Callable
 
 import ezdxf
 
 from engine.catalog import lookup_profile
+from engine.positions import column_length_finder
 from engine.parsers import (
     PROFILE_PATTERN,
     _clean_cad_text,
@@ -676,7 +677,8 @@ def _measure_elevation_column_heights(
     db_records: dict[str, dict[str, Any]],
     drawn: dict[str, list[tuple[str, tuple[float, ...]]]] | None = None,
 ) -> dict[str, list[float]]:
-    """Column heights by profile. `drawn` (3D view only) also receives each measured line and its sheet."""
+    """Column heights by profile. `drawn` also receives each measured line and its sheet, so that every
+    column can take the length drawn at its own place (and stand there in the 3D view)."""
     heights: dict[str, list[float]] = defaultdict(list)
     for vp in elev_vps:
         u_m = vp["unit_to_m"]
@@ -709,9 +711,11 @@ def _compute_anchor_plan_members(
     elev_heights: dict[str, list[float]],
     db_records: dict[str, dict[str, Any]],
     assumptions: dict[str, Any],
+    length_at: Callable[[str, tuple[float, float], str, float], float | None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Counter[str]]:
     """
     Step 3: Count every Column Mark (ST1..ST7 / C1..) & paired Base Plate letter (A..F) on Anchor Plan.
+    `length_at` gives the length drawn at a column's own place; without it the section's average is used.
     Returns (mto_rows, ab_rows, column_counts_by_profile).
     """
     mto_rows: list[dict[str, Any]] = []
@@ -776,18 +780,28 @@ def _compute_anchor_plan_members(
                     hs = elev_heights.get(mains[0], []) if mains else []
                 col_len = round(statistics.mean(hs), 3) if hs else 7.6
                 col_counts[prof] += cnt
-                mto_rows.append(
+                # columns of one mark can differ in height (side and middle of a sloping roof): one row per length
+                by_len: list[tuple[list[float], list[tuple[float, float]], str]] = []
+                for own, pt in sorted((((length_at(lay, q, prof, col_len) if length_at and hs else None), q) for q in mark_xy[(mk, bp)]), key=lambda k: (k[0] is None, k[0] or 0.0, k[1])):
+                    note = "height as drawn at its grid on the Elevation" if own is not None or (hs and max(hs) - min(hs) <= 0.03) else ("average height from Elevation" if hs else "height default 7.6m")
+                    if by_len and by_len[-1][2] == note and abs((own or col_len) - by_len[-1][0][0]) <= 0.03:
+                        by_len[-1][0].append(own or col_len)
+                        by_len[-1][1].append(pt)
+                    else:
+                        by_len.append(([own or col_len], [pt], note))
+                mto_rows += [
                     {
                         "drawing_ref": dwg_title,
                         "member_mark": "Column",
                         "profile": prof,
                         "grade": "S355",
-                        "qty": cnt,
-                        "length_m": col_len,
-                        "remarks": f"Mark {mk} (Base Plate '{bp or '?'}') counted on Anchor Plan; height {'from Elevation' if hs else 'default 7.6m'}",
-                        "at": {"sheet": lay, "on": "ground", "pts": list(mark_xy[(mk, bp)]), "beside": prof != max(mark_map.get(mk) or [prof], key=lambda q: (lookup_profile(db_records, q) or {}).get("unit_wt") or 0.0)},
+                        "qty": len(pts),
+                        "length_m": round(statistics.mean(lens), 3),
+                        "remarks": f"Mark {mk} (Base Plate '{bp or '?'}') counted on Anchor Plan; {note}",
+                        "at": {"sheet": lay, "on": "ground", "pts": pts, "beside": prof != max(mark_map.get(mk) or [prof], key=lambda q: (lookup_profile(db_records, q) or {}).get("unit_wt") or 0.0)},
                     }
-                )
+                    for lens, pts, note in by_len
+                ]
 
             # Base plates from Anchor Plan
             for bp_lbl, bp_cnt in sorted(bp_letter_counts.items()):
@@ -973,7 +987,7 @@ def _run_workflow_on_contexts(
     anchor_vps = [v for v in vp_contexts if v["role"] == "ANCHOR_PLAN"]
     column_lines: dict[str, list[tuple[str, tuple[float, ...]]]] = {}
     elev_heights = _measure_elevation_column_heights(elev_vps, db_records, column_lines)
-    ap_rows, ap_ab, anchor_cols_seen = _compute_anchor_plan_members(anchor_vps, schedules, elev_heights, db_records, assump)
+    ap_rows, ap_ab, anchor_cols_seen = _compute_anchor_plan_members(anchor_vps, schedules, elev_heights, db_records, assump, column_length_finder(vp_contexts, column_lines))
     all_mto_rows.extend(ap_rows)
     all_ab_rows.extend(ap_ab)
     workflow_steps.append(

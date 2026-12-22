@@ -359,6 +359,33 @@ def test_compound_column_mark_counts_every_listed_section():
     assert got == {"UB 457X191X74": (2, 7.6), "UC 356X368X153": (2, 7.6)}  # portal col takes main col height
 
 
+def test_each_column_takes_the_length_drawn_at_its_own_grid():
+    from engine.cad_workflow import _compute_anchor_plan_members
+    from engine.positions import column_length_finder
+
+    # sloping roof: 6.0 m columns at grids A and C, 6.5 m at B; the average (6.167) belongs to none of them
+    plan = [(60.0 + 10.0 * i, 105.0, t) for i, t in enumerate("ABC")] + [(55.0, 100.0 - 8.0 * i, str(i + 1)) for i in range(3)]
+    plan += [(60.4 + 10.0 * i, 99.6 - 8.0 * j, "ST1") for i in range(3) for j in range(3)]
+    elev = [(10.0 * i, 208.0, t) for i, t in enumerate("ABC")] + [(25.0, 206.0, "EAVE LEVEL (+6.00M.)"), (25.0, 204.0, "FLOOR (+4.00 M.)")]
+    ctxs = [
+        {"unit_to_m": 1.0, "layout": "P", "role": "ANCHOR_PLAN", "display_title": "ANCHOR BOLT LAYOUT", "texts": plan},
+        {"unit_to_m": 1.0, "layout": "E", "role": "ELEVATION", "display_title": "FRAME @ GRID 1", "texts": elev},
+    ]
+    sec = "UC 203X203X46"
+    lines = {sec: [("E", (10.0 * i, 199.7, 10.0 * i, 199.7 + h)) for i, h in enumerate((6.0, 6.5, 6.0))]}
+    sched = {"mark_to_profiles": {"ST1": [sec]}, "bp_specs": {}, "ab_specs": {}, "sched_boxes": []}
+    records = load_catalog().records
+
+    def rows(find):
+        got, _, counts = _compute_anchor_plan_members(ctxs[:1], sched, {sec: [6.0, 6.5, 6.0]}, records, {}, find)
+        assert counts == {sec: 9}
+        return [(r["qty"], r["length_m"], "average" in r["remarks"]) for r in got if r["member_mark"] == "Column"]
+
+    assert rows(column_length_finder(ctxs, lines)) == [(6, 6.0, False), (3, 6.5, False)]
+    # nothing drawn that can be tied to a grid: the average, and the remark says so
+    assert rows(column_length_finder(ctxs, {})) == [(9, 6.167, True)]
+
+
 def test_wall_only_hollow_sections_are_left_out_by_default():
     import pymupdf as fitz
 
