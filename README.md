@@ -19,7 +19,7 @@ No website, no account, no extra service: it uses the AI plan you already have.
 | Job | Drawings | Total tonnage | Matched by section | Missed | Over-counted |
 |---|---|---|---|---|---|
 | A - portal shed with mezzanine | DXF | 99.5% | **98.4%** | 3.8 t | 2.6 t |
-| B - portal shed, 17 frames | SHX PDF (OCR) | 98.8% | **86.5%** | 27.7 t | 25.2 t |
+| B - portal shed, 17 frames | SHX PDF (OCR) | 95.1% | **86.0%** | 28.6 t | 18.6 t |
 | C - office building, one sheet | vector PDF | **175%** | 94.5% | 3.1 t | 44.9 t |
 
 - A and B are the jobs the engine was **developed on**, so expect less on a new drawing.

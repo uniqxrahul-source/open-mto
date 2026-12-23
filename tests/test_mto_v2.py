@@ -986,3 +986,116 @@ def test_written_scale_only_confirms_and_far_places_are_not_confirmed():
     (s,) = sheet_scales(words, lines, 1000, 700, (75.0,))
     assert s["box"] is None and s["dims"] == 6
     assert confirmed_at([s], 1000, 700, [200, 110]) and not confirmed_at([s], 1000, 700, [200, 600])
+
+
+# ---- turned pages, framing schedules, portal columns (made-up sheets) ----
+
+
+def _turned(src, rot):
+    """The same sheet saved on a page with a rotation flag: it looks the same, its raw coordinates do not."""
+    import pymupdf
+
+    w, h = src[0].rect.width, src[0].rect.height
+    doc = pymupdf.open()
+    page = doc.new_page(width=h if rot in (90, 270) else w, height=w if rot in (90, 270) else h)
+    page.show_pdf_page(page.rect, src, 0, rotate=rot)
+    page.set_rotation(rot)
+    return doc
+
+
+def _roof_sheet():
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=1684, height=1191)
+    page.draw_line((1500, 20), (1500, 1170))  # title strip edge, further right than 82% of the width
+    page.insert_text((1540, 1150), "SCALE 1:100", fontsize=8)
+    page.insert_text((300, 900), "ROOF FRAMING PLAN", fontsize=10)
+    page.insert_text((400, 296), "UB 457x191x74", fontsize=8)
+    page.draw_line((300, 300), (640, 300))
+    page.draw_line((1450, 200), (1450, 700))
+    page.insert_text((1440, 190), "18", fontsize=9)  # last grid, left of the strip edge
+    for i in range(14):
+        page.insert_text((320, 500 + 12 * i), "GENERAL NOTE ABOUT STEEL", fontsize=6)
+    return doc
+
+
+def test_a_turned_page_gives_the_same_texts_lines_and_rows():
+    from engine.catalog import load_catalog
+    from engine.parsers import run_auto_takeoff
+    from engine.pdf_contexts import build_pdf_contexts
+
+    cat, seen = load_catalog(), {}
+    for rot in (0, 90, 180, 270):
+        pdf = _turned(_roof_sheet(), rot).tobytes()
+        ctx = build_pdf_contexts("sheet.pdf", pdf)[0][0]
+        texts = sorted((round(x), round(y), t) for x, y, t in ctx["texts"])
+        segs = sorted((*sorted((round(s[0]), round(s[2]))), *sorted((round(s[1]), round(s[3])))) for s in ctx["struct_segs"])
+        rows = [(r["profile"], r["qty"], round(r["length_m"], 2)) for r in run_auto_takeoff([("sheet.pdf", pdf)], cat.records)["steel_rows"]]
+        seen[rot] = (texts, segs, rows)
+    assert any(t == "18" for _, _, t in seen[0][0])  # not lost in the title strip
+    assert seen[0][1] and seen[0][2]
+    assert seen[90] == seen[0] and seen[180] == seen[0] and seen[270] == seen[0]
+
+
+def test_a_thin_rectangle_on_a_turned_page_is_one_member_line():
+    import pymupdf
+
+    from engine.vector_scale import _extract_page_segments
+
+    page = pymupdf.open().new_page(width=700, height=1000)
+    page.draw_rect((100, 400, 350, 404))  # lies flat before the page is turned
+    for rot in (90, 270):
+        page.set_rotation(rot)
+        (seg,) = _extract_page_segments(page, min_pt=1.0)
+        assert abs(seg["x1"] - seg["x2"]) < 0.01 and round(abs(seg["y1"] - seg["y2"])) == 250
+
+
+def test_framing_schedule_is_a_list_of_marks_for_its_own_sheet():
+    from engine.cad_workflow import _count_schedule_marks, _decode_schedules, _in_box
+    from engine.catalog import load_catalog
+
+    cat = load_catalog()
+
+    def sheet(lay, section):
+        labels = [(3.0, -4.0, "SB1"), (9.0, -4.0, "SB1"), (0.2, -12.0, "SB1")]
+        table = [(20.0, -30.0, "FRAMING SCHEDULE"), (19.0, -31.0, "Type Mark"), (19.0, -32.0, "SB1"), (23.0, -32.0, section)]
+        aside = [(30.0, -10.0, "SB1")]  # a section drawn beside the plan
+        lines = [(0.0, -4.2, 12.0, -4.2, 12.0, "BEAM"), (0.0, -8.0, 0.0, -16.0, 8.0, "BEAM")]
+        return {**_grid_ctx(extra_texts=labels + table + aside, segs=lines), "layout": lay}
+
+    a, b = sheet("A", "UB 457x191x67"), sheet("B", "UC 203x203x46")
+    sched = _decode_schedules([a, b], cat.records, [])
+    assert sched["sheet_marks"] == {"A": {"SB1": "UB 457X191X67"}, "B": {"SB1": "UC 203X203X46"}}
+    assert _in_box(23.0, -32.0, sched["sched_boxes"], "A")  # the table row is not a beam
+    assert not _in_box(9.0, -4.0, sched["sched_boxes"], "A")
+    for ctx, prof in ((a, "UB 457X191X67"), (b, "UC 203X203X46")):
+        rows, _ = _count_schedule_marks(ctx, sched, cat.records)
+        assert {r["profile"] for r in rows} == {prof}
+        # two level beams in 6 m bays and one upright beam in an 8 m bay
+        assert sorted((r["qty"], r["length_m"]) for r in rows) == [(1, 6.0), (1, 6.0), (1, 8.0)]
+
+
+def test_tapered_column_takes_its_outer_face():
+    from engine.cad_workflow import _outer_face
+
+    inner = (0.55, 5.5, 0.9, 8.9, 3.4)
+    outer = (0.3, 5.5, 0.3, 9.8, 4.3)
+    others = [(0.2, 0.0, 0.2, 10.0, 10.0), (1.6, 5.5, 1.6, 9.5, 4.0), inner, outer]
+    assert _outer_face(inner, "BU W250/650X14 - F300X25", others, 1.0) == outer
+    assert _outer_face(inner, "UC 203X203X46", others, 1.0) == inner
+
+
+def test_compare_says_when_other_mto_sheets_are_left_out(tmp_path, capsys):
+    import mto
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "MTO- BUILDING A"
+    wb.create_sheet("MTO- BUILDING B")
+    wb.create_sheet("RATES")
+    wb.active.append(["PROFILE", "QTY", "LENGTH"])
+    wb.active.append(["UC 203x203x46", 2, 3.0])
+    wb.save(tmp_path / "ref.xlsx")
+    assert len(mto._read_mto_xlsx(str(tmp_path / "ref.xlsx"))) == 1
+    out = capsys.readouterr().out
+    assert "MTO- BUILDING B" in out and "RATES" not in out

@@ -204,6 +204,31 @@ def _extract_stair_multiplier(texts: list[tuple[float, float, str]]) -> int:
     return 1
 
 
+def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]]) -> tuple[dict[str, str], list[tuple[str, float, float, float, float]]]:
+    """A "FRAMING SCHEDULE" table on a plan (Type Mark | Type: SB1 | UC 203x203x46). The marks belong to this sheet
+    only: SB1 is another section in another building. Returns the marks and the box around the table."""
+    txts, vw, vh = vp["texts"], vp["vw"], vp["vh"]
+    marks: dict[str, str] = {}
+    boxes: list[tuple[str, float, float, float, float]] = []
+    for hx, hy, ht in txts:
+        if not re.search(r"\bFRAMING\s+SCHEDULE\b", ht, re.I):
+            continue
+        sub = [(x, y, t) for x, y, t in txts if hx - 0.08 * vw <= x <= hx + 0.16 * vw and hy - 0.25 * vh <= y < hy]
+        profs = [(x, y, canon) for x, y, t in sub for _, canon, rec in _extract_profile_tokens(t, db_records) if rec]
+        pts = [(hx, hy)]
+        for mx, my, mt in sub:
+            mk = mt.strip().upper()
+            row = [(abs(y - my), x, y, c) for x, y, c in profs if x > mx and abs(y - my) <= 0.008 * vh]
+            if re.fullmatch(r"[A-Z]{1,3}\d{1,2}", mk) and row:
+                _, px, py, canon = min(row)
+                marks.setdefault(mk, canon)
+                pts += [(mx, my), (px, py)]
+        if len(pts) > 1:
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            boxes.append((vp["layout"], min(xs) - 0.03 * vw, min(ys) - 0.008 * vh, max(xs) + 0.06 * vw, max(ys) + 0.008 * vh))
+    return marks, boxes
+
+
 def _decode_schedules(
     vp_infos: list[dict[str, Any]],
     db_records: dict[str, dict[str, Any]],
@@ -224,9 +249,14 @@ def _decode_schedules(
     haunch_sites: list[tuple[str, float, float]] = []
     beam_marks: dict[str, str] = {}
     sched_boxes: list[tuple[str, float, float, float, float]] = []
+    sheet_marks: dict[str, dict[str, str]] = {}
 
     for vp in vp_infos:
         lay = vp["layout"]
+        fr_marks, fr_boxes = _framing_schedule(vp, db_records)
+        if fr_marks:
+            sheet_marks[lay] = fr_marks
+            sched_boxes.extend(fr_boxes)
         txts = vp["texts"]
         u_m = vp["unit_to_m"]
         tol_y = 1.6 / max(u_m, 1e-4)
@@ -391,6 +421,7 @@ def _decode_schedules(
         "bp_specs": bp_specs,
         "rcc_marks": rcc_marks,
         "beam_marks": beam_marks,
+        "sheet_marks": sheet_marks,
         "haunch_profiles": dict(haunch_profiles),
         "haunch_sites": haunch_sites,
         "sched_boxes": sched_boxes,
@@ -590,12 +621,22 @@ def _count_schedule_marks(
     (direction = nearest drawn line). Rows are grouped per bay."""
     from engine.grid_geometry import detect_grids
 
-    marks = schedules.get("beam_marks", {})
+    lay = ctx["layout"]
+    own = schedules.get("sheet_marks", {}).get(lay)  # this sheet's own framing schedule
+    marks = own or schedules.get("beam_marks", {})
     if not marks:
         return [], set()
     u_m = ctx["unit_to_m"]
-    lay = ctx["layout"]
-    grids = detect_grids(ctx)
+    grids = detect_grids({**ctx, "texts": [t for t in ctx["texts"] if t[2].strip().upper() not in marks]} if own else ctx)
+    area = None
+    if own:
+        # sections drawn beside the plan repeat the marks: only labels inside the grid lines are members
+        if not grids or not grids["let"]:
+            return [], set()
+        ps, ls = [p for _, p in grids["num"]], [p for _, p in grids["let"]]
+        xs, ys = (ls, ps) if grids["num_axis"] == "y" else (ps, ls)
+        m = 1.5 / max(u_m, 1e-6)
+        area = (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
     seen: list[tuple[float, float, str]] = []
     groups: Counter[tuple[str, str, str, float]] = Counter()
     drawn: dict[tuple[str, str, str, float], list[tuple[float, ...]]] = defaultdict(list)  # for the 3D view
@@ -606,6 +647,8 @@ def _count_schedule_marks(
     for tx, ty, raw in ctx["texts"]:
         mk = raw.strip().upper()
         if mk not in marks or _in_box(tx, ty, schedules["sched_boxes"], lay):
+            continue
+        if area and not (area[0] <= tx <= area[2] and area[1] <= ty <= area[3]):
             continue
         if any(m == mk and math.hypot(tx - x, ty - y) * u_m < 0.3 for x, y, m in seen):
             continue
@@ -625,6 +668,8 @@ def _count_schedule_marks(
     # Members of one mark run the same way: use the majority direction for every label
     for tx, ty, mk, prof, best, best_d in pending:
         horiz = sum(votes[mk]) >= len(votes[mk]) / 2.0
+        if own and best is not None:  # one framing-schedule mark is used in both directions
+            horiz = abs(best[2] - best[0]) >= abs(best[3] - best[1])
         length, bay = None, ""
         if grids:
             # grid family whose lines cross this member's direction
@@ -663,6 +708,28 @@ def _count_schedule_marks(
             }
         )
     return rows, used
+
+
+def _outer_face(face: tuple[Any, ...], canon: str, segs: list[tuple[Any, ...]], u_m: float) -> tuple[Any, ...]:
+    """A tapered column (BU W250/650) is labelled at its sloping inner face, which ends under the haunch. Its length
+    is the outer face: it starts at the same foot, one foot depth away, and is longer."""
+    m = re.match(r"BU W(\d+)/(\d+)", canon.upper())
+    if not m:
+        return face
+
+    def foot(s: tuple[Any, ...]) -> tuple[float, float]:
+        return (s[0], s[1]) if s[1] <= s[3] else (s[2], s[3])
+
+    depth = min(float(m.group(1)), float(m.group(2))) / 1000.0
+    fx, fy = foot(face)
+    best, off = face, 0.12
+    for s in segs:
+        x, y = foot(s)
+        if abs(s[2] - s[0]) <= 0.02 * abs(s[3] - s[1]) and abs(y - fy) * u_m <= 0.05 and face[4] < s[4] <= 1.6 * face[4]:
+            d = abs(abs(x - fx) * u_m - depth)
+            if d < off:
+                best, off = s, d
+    return best
 
 
 def _in_box(x: float, y: float, boxes: list[tuple[str, float, float, float, float]], lay: str) -> bool:
@@ -1068,6 +1135,7 @@ def _run_workflow_on_contexts(
                 floor_level_ys.append(ly)
 
         local_counts: Counter[tuple[str, int, str, str, str]] = Counter()
+        paired: dict[tuple[str, str], str] = {}
         local_lens: dict[tuple[str, str, str], list[float]] = defaultdict(list)
         sheet_lens: dict[tuple[str, str], list[float]] = defaultdict(list)
         local_segs: dict[tuple[str, str, str], list[tuple[float, ...]]] = defaultdict(list)  # for the 3D view
@@ -1144,6 +1212,8 @@ def _run_workflow_on_contexts(
                     # Level beams in a frame elevation are the floor beams: the floor framing plan counts them
                     skipped_elev[f"{canon} (floor beam - counted on framing plan)"] += 1
                     continue
+                if role == "Column" and best_seg is not None:
+                    best_seg = _outer_face(best_seg, canon, evp["struct_segs"], u_m)
                 if best_seg is not None and best_d <= max_d:
                     lv = round(best_seg[4] * u_m, 3)
                     local_lens[(sub_title, canon, role)].append(lv)
@@ -1158,6 +1228,22 @@ def _run_workflow_on_contexts(
                     col_lbl[sub_title].append((tx, ty, canon, float(rec.get("unit_wt", 0) or 0), depth))
                 elif role in ("Beam", "Rafter") and canon.upper().startswith(("UB", "UKB", "BU", "IPE", "HE")):
                     raf_lbl[sub_title][canon].append((tx, ty))
+
+        # One of the two column labels of a portal frame is easily missed by OCR. Another frame on this sheet
+        # that shows the same built-up columns as a pair at the same places tells that there are two.
+        for (sub_title, sub_mult, sub_lbl, canon, role), raw_cnt in list(local_counts.items()):
+            if role != "Column" or raw_cnt != 1 or not canon.upper().startswith("BU"):
+                continue
+            here = [c[0] for c in col_lbl[sub_title] if c[2] == canon]
+            for other, labels in col_lbl.items():
+                xs = sorted(c[0] for c in labels if c[2] == canon)
+                if other != sub_title and len(xs) == 2 and (xs[1] - xs[0]) * u_m > 5.0 and here and min(abs(here[0] - x) for x in xs) * u_m <= 1.5:
+                    local_counts[(sub_title, sub_mult, sub_lbl, canon, role)] = 2
+                    paired[(sub_title, canon)] = other
+                    mine, theirs = local_lens.get((sub_title, canon, role)), local_lens.get((other, canon, role))
+                    if theirs and mine and statistics.mean(mine) < 0.9 * statistics.mean(theirs):
+                        local_lens[(sub_title, canon, role)] = list(theirs)  # only the short inner face was found here
+                    break
 
         # Frame width per grid line, from each frame view's bay dimension chain
         for sub_title_w, txts_w in view_txt.items():
@@ -1265,7 +1351,8 @@ def _run_workflow_on_contexts(
                     "qty": eff_qty,
                     "length_m": avg_l,
                     "remarks": (f"{sub_lbl} ({sub_mult} frames x {raw_cnt})" if sub_mult > 1 else f"Measured on {sub_title}")
-                    + (" | lengths not measured - default 8.0m, check" if not lens else ""),
+                    + (" | lengths not measured - default 8.0m, check" if not lens else "")
+                    + (f" | one label read, 2 columns as on {paired[(sub_title, canon)].split(' [')[0]}" if role == "Column" and (sub_title, canon) in paired else ""),
                     "at": {"sheet": lay, "on": "elevation", "view": sub_title, "segs": local_segs[(sub_title, canon, role)]},
                 }
             )
@@ -1330,7 +1417,7 @@ def _run_workflow_on_contexts(
         if mark_rows:
             notes.append(
                 f"{disp}: counted {sum(r['qty'] for r in mark_rows)} members from schedule marks ("
-                + ", ".join(f"{m}={p}" for m, p in schedules.get("beam_marks", {}).items())
+                + ", ".join(f"{m}={p}" for m, p in (schedules["sheet_marks"].get(lay) or schedules["beam_marks"]).items())
                 + "); length = grid bay c/c."
             )
 
@@ -1405,9 +1492,22 @@ def _run_workflow_on_contexts(
         roof_lens: dict[tuple[str, str], list[float]] = defaultdict(list)
         seen_roof_rafters = any(r["member_mark"] == "Rafter" for r in all_mto_rows)
         elev_frame_profiles = {
-            r["profile"] for r in all_mto_rows if r["member_mark"] in ("Rafter", "Beam") and "ELEVATION" in str(r["drawing_ref"]).upper()
+            r["profile"] for r in all_mto_rows if r["member_mark"] in ("Rafter", "Beam") and re.search(r"ELEVATION|FRAME @", str(r["drawing_ref"]).upper())
         }
         roof_repeats: Counter[str] = Counter()
+        own_marks = schedules["sheet_marks"].get(lay)
+        if own_marks:
+            mark_rows, _ = _count_schedule_marks(rvp, schedules, db_records)
+            mark_rows = [q for q in mark_rows if q["profile"] not in elev_frame_profiles]
+            for q in mark_rows:
+                q["at"]["on"] = "roof"
+            all_mto_rows.extend(mark_rows)
+            lst = ", ".join(f"{m}={p}" for m, p in own_marks.items())
+            notes.append(
+                f"{disp}: counted {sum(q['qty'] for q in mark_rows)} members from the framing schedule marks ({lst}); length = grid bay c/c, check."
+                if mark_rows
+                else f"{disp}: framing schedule read ({lst}) but its marks could not be counted on the plan - count them by hand."
+            )
 
         for tx, ty, raw in rvp["texts"]:
             if _in_box(tx, ty, schedules["sched_boxes"], lay):

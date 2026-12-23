@@ -221,13 +221,18 @@ def _read_mto_xlsx(path: str) -> list[tuple[str, float, float, float]]:
 
         wb = xlrd.open_workbook(path)
         sh = wb.sheet_by_name("MTO") if "MTO" in wb.sheet_names() else wb.sheet_by_index(0)
+        used, names = sh.name, wb.sheet_names()
         rows = [[sh.cell_value(r, c) for c in range(sh.ncols)] for r in range(sh.nrows)]
     else:
         import openpyxl
 
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         ws = wb["MTO"] if "MTO" in wb.sheetnames else wb.worksheets[0]
+        used, names = ws.title, wb.sheetnames
         rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    others = [n for n in names if n != used and "MTO" in n.upper()]
+    if others:
+        print(f"WARNING: {os.path.basename(path)} has more MTO sheets; only '{used}' is compared, not: {', '.join(others)}. The totals below leave those out.")
     hdr_i, cols = None, {}
     for i, r in enumerate(rows[:40]):
         cells = [str(c or "").strip().upper() for c in r]

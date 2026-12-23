@@ -21,32 +21,43 @@ from engine.vector_scale import (
     _parse_title_block_scales,
     _extract_page_segments,
     auto_calibrate_and_measure_page,
+    boxes_seen,
     count_non_titleblock_words,
+    page_words_seen,
     count_pdf_primitives,
 )
 
 DEFAULT_SCALE = 100
 
 
-def _is_title_block(cx: float, cy: float, w_pt: float, h_pt: float) -> bool:
+def _title_strip_left(page: Any, w_pt: float, h_pt: float) -> float:
+    """Left edge of the right-hand title strip: the long upright line drawn there, else 82% of the width."""
+    from engine.sheet_scale import _straight, page_lines
+
+    if w_pt <= h_pt:
+        return w_pt
+    edges = [x for x, _, _ in _straight(page_lines(page), 0.85 * h_pt)[1] if 0.78 * w_pt <= x <= 0.95 * w_pt]
+    return max(edges, default=0.82 * w_pt)
+
+
+def _is_title_block(cx: float, cy: float, w_pt: float, h_pt: float, strip: float) -> bool:
     """Right-hand title strip on landscape sheets and the top / bottom margins (PDF y-down)."""
-    if w_pt > h_pt and cx > 0.82 * w_pt:
+    if w_pt > h_pt and cx > strip:
         return True
     # only the outermost margin strips; view titles often sit low on the sheet
     return cy > 0.975 * h_pt or cy < 0.02 * h_pt
 
 
 def _native_lines(page: Any) -> list[tuple[float, float, float, float, str]]:
-    out: list[tuple[float, float, float, float, str]] = []
+    found: list[tuple[Any, str]] = []
     data = page.get_text("dict") or {}
     for blk in data.get("blocks", []):
         for ln in blk.get("lines", []) or []:
             txt = " ".join(str(sp.get("text", "")) for sp in ln.get("spans", []) or []).strip()
             txt = re.sub(r"\s+", " ", txt)
             if txt:
-                x0, y0, x1, y1 = ln.get("bbox", (0, 0, 0, 0))
-                out.append((float(x0), float(y0), float(x1), float(y1), txt))
-    return out
+                found.append((ln.get("bbox", (0, 0, 0, 0)), txt))
+    return [(*b, txt) for b, (_, txt) in zip(boxes_seen(page, [f[0] for f in found]), found)]
 
 
 def _merge_collinear(segs: list[tuple[float, float, float, float, float, str]], tol: float = 1.2, gap: float = 3.0):
@@ -157,9 +168,10 @@ def build_pdf_contexts(
             layout = base if len(doc) == 1 else f"{base} P{p_idx + 1}"
             w_pt, h_pt = float(page.rect.width), float(page.rect.height)
             prims = count_pdf_primitives(page)
+            strip = _title_strip_left(page, w_pt, h_pt)
 
             lines = _native_lines(page)
-            words = page.get_text("words") or []
+            words = page_words_seen(page)
             used_ocr = False
             native_chars = sum(len(t[4]) for t in lines)
             if (native_chars < 25 or count_non_titleblock_words(page) < 12) and prims >= 50:
@@ -191,7 +203,7 @@ def build_pdf_contexts(
                 if used_ocr:
                     txt = normalize_ocr_steel_text(txt)
                 cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-                if _is_title_block(cx, cy, w_pt, h_pt):
+                if _is_title_block(cx, cy, w_pt, h_pt, strip):
                     title_txt.append(txt)
                 else:
                     # CAD text insert point = bottom-left; flip PDF y-down to CAD y-up
@@ -249,7 +261,7 @@ def build_pdf_contexts(
             raw_segs = []
             for s in _extract_page_segments(page, min_pt=1.0):
                 cx, cy = (s["x1"] + s["x2"]) / 2.0, (s["y1"] + s["y2"]) / 2.0
-                if _is_title_block(cx, cy, w_pt, h_pt):
+                if _is_title_block(cx, cy, w_pt, h_pt, strip):
                     continue
                 raw_segs.append((s["x1"], h_pt - s["y1"], s["x2"], h_pt - s["y2"], s["len_pt"], "PDF"))
             merged = _merge_collinear(raw_segs)

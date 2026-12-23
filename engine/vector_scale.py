@@ -64,6 +64,39 @@ def _extract_dimension_words_mm(
     return dims
 
 
+def page_size(page: Any) -> tuple[float, float]:
+    """Width and height of the page as you see it."""
+    mb = getattr(page, "mediabox", None) or page.rect
+    w, h = float(mb.width), float(mb.height)
+    return (h, w) if getattr(page, "rotation", 0) in (90, 270) else (w, h)
+
+
+def seen_from(page: Any) -> Any:
+    """Function that turns two points (x0, y0, x1, y1) of the page the way you see it. PyMuPDF gives text and lines
+    before the page rotation, but the page size, images and OCR after it; mixed, labels and lines of a turned sheet
+    do not meet."""
+    if not getattr(page, "rotation", 0):
+        return lambda x0, y0, x1, y1: (x0, y0, x1, y1)
+    a, b, c, d, e, f = tuple(page.rotation_matrix)
+    return lambda x0, y0, x1, y1: (x0 * a + y0 * c + e, x0 * b + y0 * d + f, x1 * a + y1 * c + e, x1 * b + y1 * d + f)
+
+
+def boxes_seen(page: Any, boxes: Any) -> list[tuple[float, float, float, float]]:
+    """Boxes of the page turned the way you see it, corners in order."""
+    turn = seen_from(page)
+    out = []
+    for box in boxes:
+        a, b, c, d = turn(*(float(v) for v in tuple(box)[:4]))
+        out.append((min(a, c), min(b, d), max(a, c), max(b, d)))
+    return out
+
+
+def page_words_seen(page: Any) -> list[tuple[Any, ...]]:
+    """`page.get_text("words")` with the boxes as you see them."""
+    words = page.get_text("words") or []
+    return [(*b, *w[4:]) for b, w in zip(boxes_seen(page, words), words)]
+
+
 def count_pdf_primitives(page: Any) -> int:
     """Count total vector path items across all PyMuPDF drawing groups on a page."""
     return sum(len(d.get("items", [])) for d in page.get_drawings())
@@ -71,9 +104,8 @@ def count_pdf_primitives(page: Any) -> int:
 
 def count_non_titleblock_words(page: Any) -> int:
     """Count native PDF words inside the drawing canvas (excluding border title-block & footer strips)."""
-    mb = getattr(page, "mediabox", None) or page.rect
-    w_pt, h_pt = float(mb.width), float(mb.height)
-    words = page.get_text("words") or []
+    w_pt, h_pt = page_size(page)
+    words = page_words_seen(page)
     cnt = 0
     for w in words:
         x0, y0, x1, y1, raw = w[:5]
@@ -90,19 +122,19 @@ def count_non_titleblock_words(page: Any) -> int:
 
 
 def _extract_page_segments(page: Any, min_pt: float = 15.0) -> list[dict[str, Any]]:
-    mb = getattr(page, "mediabox", None) or page.rect
-    w_pt, h_pt = float(mb.width), float(mb.height)
+    w_pt, h_pt = page_size(page)
     max_h_pt = 0.82 * w_pt
     max_v_pt = 0.82 * h_pt
     max_border_pt = 0.86 * max(w_pt, h_pt)
 
+    turn = seen_from(page)
     raw_segs: list[dict[str, Any]] = []
     for d in page.get_drawings():
         for it in d.get("items", []):
             kind = it[0]
             if kind == "l":
                 p1, p2 = it[1], it[2]
-                x1, y1, x2, y2 = float(p1.x), float(p1.y), float(p2.x), float(p2.y)
+                x1, y1, x2, y2 = turn(float(p1.x), float(p1.y), float(p2.x), float(p2.y))
                 length_pt = math.hypot(x2 - x1, y2 - y1)
                 if min_pt <= length_pt <= max_border_pt:
                     ang = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
@@ -114,7 +146,8 @@ def _extract_page_segments(page: Any, min_pt: float = 15.0) -> list[dict[str, An
                     raw_segs.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2, "len_pt": length_pt, "orient": orient})
             elif kind == "re":
                 rc = it[1]
-                rx0, ry0, rx1, ry1 = float(rc.x0), float(rc.y0), float(rc.x1), float(rc.y1)
+                ax, ay, bx, by = turn(float(rc.x0), float(rc.y0), float(rc.x1), float(rc.y1))
+                rx0, ry0, rx1, ry1 = min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)
                 rw, rh = abs(rx1 - rx0), abs(ry1 - ry0)
                 if min(rw, rh) <= 12.0 and min_pt <= max(rw, rh) <= max_border_pt:
                     if rw >= rh and rw <= max_h_pt:
@@ -149,9 +182,8 @@ def auto_calibrate_and_measure_page(
     words_override: list[tuple[Any, ...]] | None = None,
 ) -> AutoScaleResult:
     txt = txt_override if txt_override is not None else page.get_text()
-    words = words_override if words_override is not None else page.get_text("words")
-    mb = getattr(page, "mediabox", None) or page.rect
-    w_pt, h_pt = float(mb.width), float(mb.height)
+    words = words_override if words_override is not None else page_words_seen(page)
+    w_pt, h_pt = page_size(page)
     segs = _extract_page_segments(page, min_pt=18.0)
     dims = _extract_dimension_words_mm(words, w_pt=w_pt, h_pt=h_pt)
     title_scales = _parse_title_block_scales(txt)

@@ -17,7 +17,7 @@ import pymupdf as fitz
 from engine.catalog import lookup_profile, parse_circular_diameter_mm, repair_i_section_designation
 from engine.ocr_fallback import extract_ocr_page_words, normalize_ocr_steel_text
 from engine.parametric import normalize_cad_symbols
-from engine.vector_scale import auto_calibrate_and_measure_page, count_non_titleblock_words, count_pdf_primitives
+from engine.vector_scale import auto_calibrate_and_measure_page, boxes_seen, count_non_titleblock_words, count_pdf_primitives
 
 
 PROFILE_PATTERN = re.compile(
@@ -487,9 +487,9 @@ def inspect_dxf_bytes(file_bytes: bytes, filename: str, db_records: dict[str, di
 
 def _find_tag_coords(page: Any, raw_tag: str, words_override: list[tuple[Any, ...]] | None = None) -> list[tuple[float, float]]:
     if words_override is None:
-        rects = page.search_for(raw_tag)
+        rects = boxes_seen(page, page.search_for(raw_tag))
         if rects:
-            return [((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0) for r in rects]
+            return [((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0) for r in rects]
         return []
     tokens = re.findall(r"[A-Z0-9]+", raw_tag.upper())
     if not tokens:
