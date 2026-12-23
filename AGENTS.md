@@ -16,7 +16,8 @@ asks for a steel take-off, follow **`skills/steel-mto/SKILL.md`** step by step. 
    (CHECK / ASSUMED rows, open questions).
 
 For a **3D checking view** run `python mto.py view3d mto.json --out model.html` (see the skill): never
-invent positions, and report what is not shown.
+invent positions, and report what is not shown. For a **2D measuring view** of a PDF run
+`python mto.py view2d drawing.pdf --mto mto.json --out sheets.html`.
 
 Ask the user every decision as a **multiple-choice question** (pop-up if your tool has one, otherwise
 numbered options). Comparing with a finished MTO is **optional**: never ask for one before the take-off

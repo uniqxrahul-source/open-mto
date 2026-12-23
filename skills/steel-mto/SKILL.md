@@ -99,12 +99,28 @@ Do this when the user asks for a 3D view. After the report you may offer it once
    - Use the same member type and profile as the MTO row, so it is matched with that row.
    - `"replace_engine": ["Rafter"]` drops the engine's own rafters when you place them all yourself.
    - PDFs, especially scanned or SHX ones, often give few engine positions: expect to place the frames.
+   - Optional `"surroundings"` (ground, walls, openings, slabs): only levels, thicknesses and openings written
+     or drawn on the sheets. They are for appearance, have no weight and never enter the MTO. Place the
+     columns first: the walls follow them.
+   - Parts marked as extra (often stairs) are drawn but have no MTO row, or more pieces than it counts. Report
+     them to the user; do not add them to the MTO without asking.
 3. **Never invent a position** to make the model look complete. If the drawing shows the member but not
    its exact place, set `"approx": true`. If you do not know, leave it in the "not shown" list.
 4. Look at the model (or its numbers) for gaps, members on top of each other, wrong levels, and the
    `CHECK: ... in 3D, ... in the MTO` lines. Fix the review file and the take-off, not only the picture.
 5. Tell the user how many tonnes are shown, how many are not, and what is approximate. The view never
    changes the MTO, and it is a checking model, not a fabrication model.
+
+## Optional: 2D measuring view (PDF)
+
+Do this when the user wants to check lengths on the drawing, or when you doubt a scale.
+1. `python mto.py view2d drawing.pdf --mto mto.json --out sheets.html` - one offline HTML file.
+   `--measured other.pdf` compares distances measured in a PDF reader on the same sheets.
+2. Read the printed scale of every page. It comes from the written dimensions, not from the title block. Tell
+   the user which pages or details have no scale; there one known length has to be typed in the view.
+3. A length marked "not confirmed" may be in a view with its own scale. Never use it in the MTO before a
+   written dimension in that view confirms the scale.
+4. A line with the length of an MTO row is a hint, not proof that it is that member.
 
 ## Do not
 - Do not merge different members into long runs or multiply frames x bays when bays differ.

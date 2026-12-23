@@ -6,7 +6,8 @@ rafter end, a plate at the joint its detail callout ("DETAIL 'A'") points to, a 
 number on the floor plan. What has no such support in the drawings is not placed.
 
 Extra keys on a member: `u` = direction of the section depth (plates: of the thickness), `k` = shape
-that differs from the section ("haunch" tapers to nothing).
+that differs from the section ("haunch" tapers to nothing, "plumb" has upright ends, "foot:..." is also
+cut level on the floor, "tread" is a plate bent up at the back).
 """
 
 from __future__ import annotations
@@ -176,7 +177,8 @@ def step_chains(points: list[tuple[int, float, float]]) -> list[list[tuple[int, 
 
 
 def stair_flights(chain: list[tuple[int, float, float]], lines: list[tuple[float, float, float, float]]) -> list[dict[str, Any]]:
-    """Straight runs of a stair in plan (metres, x / z): direction, steps, going and the drawn tread width."""
+    """Straight runs of a stair in plan (metres, x / z): direction, steps, going, drawn width and the
+    riser line of every step. The last step of a run is the landing (or floor) the run arrives at."""
     gaps = [math.dist(a[1:], b[1:]) for a, b in zip(chain, chain[1:])]
     going = statistics.median(gaps)
     runs: list[list[tuple[int, float, float]]] = []
@@ -196,80 +198,183 @@ def stair_flights(chain: list[tuple[int, float, float]], lines: list[tuple[float
         a, b = (run[0], run[-1]) if len(run) > 1 else (ref[0], run[-1])
         k = 0 if abs(b[1] - a[1]) > abs(b[2] - a[2]) else 1  # travels along x or z
         sgn = 1.0 if b[1 + k] > a[1 + k] else -1.0
-        near = []
-        for x0, z0, x1, z1 in lines:
-            s = (x0, z0, x1, z1)
+        hits: dict[tuple[float, float], dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+        for s in lines:
             if abs(s[k] - s[k + 2]) > 0.02 or not 0.7 <= abs(s[1 - k] - s[3 - k]) <= 2.6:
                 continue
             lo, hi = sorted((s[1 - k], s[3 - k]))
             for p in run:
                 if abs(s[k] - p[1 + k]) <= going and lo - 0.4 <= p[2 - k] <= hi + 0.4:
-                    near.append((sgn * (p[1 + k] - s[k]), lo, hi))
-        if not near:
+                    hits[(round(lo, 1), round(hi, 1))][p[0]].append(sgn * (p[1 + k] - s[k]))
+                    hits[(round(lo, 1), round(hi, 1))][-1] = [lo, hi]
+        if not hits:
             continue
-        width = max(near, key=lambda q: q[2] - q[1])
-        back = [q[0] for q in near if q[0] >= -0.02]
-        out.append({"steps": [p[0] for p in run], "at": [p[1 + k] - sgn * (min(back) if back else 0.0) for p in run], "k": k, "sgn": sgn, "going": going, "lo": width[1], "hi": width[2]})
+        # riser lines repeat step after step; a single line of another length (a beam) does not
+        best = max(hits.values(), key=lambda h: (len(h), h[-1][1] - h[-1][0]))
+        lo, hi = best.pop(-1)
+        back = {n: min(q for q in v if q >= -0.02) for n, v in best.items() if any(q >= -0.02 for q in v)}
+        usual = statistics.median(back.values()) if back else 0.0
+        at = [p[1 + k] - sgn * back.get(p[0], usual) for p in run]
+        out.append({"steps": [p[0] for p in run], "at": at, "k": k, "sgn": sgn, "going": going, "lo": lo, "hi": hi})
     return out
 
 
-def place_stair(flights: list[dict[str, Any]], total: int, ground: float, floor: float, want: list[tuple[int, str, float, float, int]]) -> list[tuple[int, Point, Point, Point]]:
-    """Members of one stair. `want` = (row, type, depth, length, pieces); result = (row, from, to, depth direction)."""
+def stair_landings(flights: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The landing after each flight but the last: "straight" (the next flight goes on), "corner" (it leaves
+    sideways) or "turn" (it comes back). `a`/`b` = near and far edge along the flight, `lo`/`hi` across it."""
+    out = []
+    for f, g in zip(flights, flights[1:]):
+        q = {"f": f, "g": g, "a": f["at"][-1], "lo": f["lo"], "hi": f["hi"], "step": f["steps"][-1]}
+        if f["k"] != g["k"]:
+            q.update(kind="corner", b=g["hi"] if f["sgn"] > 0 else g["lo"])
+        elif f["sgn"] == g["sgn"]:
+            q.update(kind="straight", b=g["at"][0])
+        else:  # depth not known from the steps: as deep as the flight is wide
+            q.update(kind="turn", b=q["a"] + f["sgn"] * (f["hi"] - f["lo"]), lo=min(f["lo"], g["lo"]), hi=max(f["hi"], g["hi"]))
+        if f["sgn"] * (q["b"] - q["a"]) > 0.4:
+            out.append(q)
+    return out
+
+
+def place_stair(
+    flights: list[dict[str, Any]],
+    total: int,
+    ground: float,
+    floor: float,
+    want: list[tuple[int, str, float, float, int]],
+    walls: tuple[list[float], list[float]] = ([], []),
+    rail: float = 1.1,
+) -> list[dict[str, Any]]:
+    """Every part of one stair, complete, whatever number the take-off has. `want` = (row, type, depth,
+    length, pieces per stair) says which row each part belongs to; `walls` = x and z of the outer walls (no
+    handrail there); `rail` = handrail height. Parts: {"row" (None = no such row), "a", "b", "u", ...}.
+
+    Stringers follow the line through the step edges with the treads between them; each landing has
+    side beams, end beams, a floor plate and two posts."""
     up = (0.0, 1.0, 0.0)
     rise = (floor - ground) / total
+    out: list[dict[str, Any]] = []
+    rows = {kind: [w for w in want if w[1] == kind] for kind in {w[1] for w in want}}
+    beams = sorted((w for w in rows.get("Stringer", []) if w[4] >= 2), key=lambda w: -w[2]) or rows.get("Stringer", [])[:1]
+    main, light = (beams[0], beams[-1]) if beams else (None, None)
+    single = next((w for w in rows.get("Stringer", []) if w[4] == 1), main)  # the one section shown once is the post
+    half = 0.045  # half a stringer flange: treads fit between the two webs
+
+    def level(n: int) -> float:
+        return ground + n * rise
 
     def pt(f: dict[str, Any], along: float, across: float, y: float) -> Point:
         return (along, y, across) if f["k"] == 0 else (across, y, along)
 
-    out: list[tuple[int, Point, Point, Point]] = []
-    treads = []
+    def axis(f: dict[str, Any], along: float, across: float) -> Point:
+        return pt(f, along, across, 0.0)
+
+    def part(w: Any, a: Point, b: Point, u: Point = up, face: Point | None = None, **more: Any) -> None:
+        """`face` = where the open side of the section looks (away from a channel's web)."""
+        if face:
+            d = _unit(a, b)
+            x = (u[1] * d[2] - u[2] * d[1], u[2] * d[0] - u[0] * d[2], u[0] * d[1] - u[1] * d[0])
+            if sum(p * q for p, q in zip(x, face)) < 0:
+                a, b = b, a
+        out.append({"row": w[0] if w else None, "a": a, "b": b, "u": u, **more})
+
+    landings = stair_landings(flights)
+
+    # flights: two stringers each, longest flight first
+    for f in sorted(flights, key=lambda f: -len(f["at"])) if main else []:
+        run = abs(f["at"][-1] - f["at"][0])
+        if run < 0.1:
+            continue
+        slope = (level(f["steps"][-1]) - level(f["steps"][0])) / run
+        tilt = math.hypot(1.0, slope)
+        down = (main[2] / 2.0 - 0.025) * tilt  # section centre: the top edge stands 25 mm outside the step edges
+        for side, out_way in (("lo", -1.0), ("hi", 1.0)):
+            y0, y1 = level(f["steps"][0]) - down, level(f["steps"][-1]) - down
+            # the web is on the tread side: turn the section over where it would be on the other side
+            a, b = pt(f, f["at"][0], f[side], y0), pt(f, f["at"][-1], f[side], y1)
+            d = _unit(a, b)
+            s = 1.0 if (d[2] * axis(f, 0.0, out_way)[0] - d[0] * axis(f, 0.0, out_way)[2]) > 0 else -1.0
+            low = ground - (y0 - main[2] / 2.0 * tilt)  # how far the lower edge would be in the floor
+            foot = f["steps"][0] == 1 and low > 0
+            part(main, a, b, (0.0, s, 0.0), k=f"foot:{low / slope / run:.4f}:{low / tilt:.4f}:{s:g}" if foot else "plumb")
+            if f is flights[-1]:  # runs on level to the floor beam
+                e = pt(f, f["at"][-1] + f["sgn"] * f["going"], f[side], y1)
+                part(main, b, e, face=axis(f, 0.0, out_way))
+
+    # landings: beams under the edges, a plate on top, two posts
+    tread = next(iter(rows.get("Tread Plate", [])), None)
+    posts: list[dict[str, Any]] = []
+    for q in landings:
+        f, y, straight = q["f"], level(q["step"]), q["kind"] == "straight"
+        w = light if straight else main
+        if w:
+            c = y - 0.005 - w[2] / 2.0
+            for side, out_way in (("lo", -1.0), ("hi", 1.0)):
+                part(w, pt(f, q["a"], q[side], c), pt(f, q["b"], q[side], c), face=axis(f, 0.0, out_way))
+            for end in ("a", "b") if straight else ("b",):
+                inward = f["sgn"] * (1.0 if end == "a" else -1.0)
+                part(w, pt(f, q[end] + inward * half, q["lo"] + half, c), pt(f, q[end] + inward * half, q["hi"] - half, c), face=axis(f, inward, 0.0))
+            p = single if straight else main
+            for side, inward in (("lo", 1.0), ("hi", -1.0)):
+                along = (q["a"] + q["b"]) / 2.0 if q["kind"] != "corner" else q["a"] + f["sgn"] * p[2] / 2.0
+                across = q[side] + (inward * 0.08 if straight else 0.0)
+                part(p, pt(f, along, across, ground), pt(f, along, across, y - 0.005 - w[2]), axis(f, 1.0, 0.0), post=True)
+                posts.append(out[-1])
+        start = q["a"] + f["sgn"] * f["going"]  # the first strip is the landing's own numbered tread
+        wide = q["hi"] - q["lo"] - 2 * half
+        mid = (q["lo"] + q["hi"]) / 2.0
+        if tread:
+            out.append({"row": None, "type": "Landing Plate", "profile": f"PL {tread[2] * 1000:g}x{wide * 1000:.0f}", "a": pt(f, start, mid, y - tread[2] / 2.0), "b": pt(f, q["b"], mid, y - tread[2] / 2.0), "u": up})
+
     for f in flights:
         for n, at in zip(f["steps"], f["at"]):
-            treads.append((f, at + f["sgn"] * f["going"] / 2.0, ground + n * rise))
-    # landings: the space between the end of one flight and the start of the next one in the same line
-    landings = []
-    for f, g in zip(flights, flights[1:]):
-        if f["k"] == g["k"] and abs(g["at"][0] - f["at"][-1]) > 1.4 * f["going"]:
-            landings.append((f, f["at"][-1], g["at"][0], ground + f["steps"][-1] * rise))
-    by_size = sorted((f for f in flights if len(f["steps"]) >= 3), key=lambda f: (-f["steps"][-1], -len(f["steps"])))
-    slots = [(f, side) for f in by_size for side in ("lo", "hi")]
-    edges = [(f, at, y) for f, a, b, y in landings for at in (a, b)]
-    posts = [(f, (a + b) / 2.0, y) for f, a, b, y in landings]
-    main = max((w[2] for w in want if w[1] == "Stringer" and w[4] >= 2), default=0.0)
-    for row, kind, h, length, n in want:
-        if kind == "Tread Plate":
-            out += [(row, pt(f, at, f["lo"], y), pt(f, at, f["hi"], y), up) for f, at, y in treads[:n]]
-        elif kind == "Tread Clip":
-            ends = [(f, at, side, y) for f, at, y in treads for side in ("lo", "hi")]
-            for f, at, side, y in ends[:n]:
-                x = f[side] + (0.03 if side == "lo" else -0.03)
-                out.append((row, pt(f, at - length / 2.0, x, y - 0.03), pt(f, at + length / 2.0, x, y - 0.03), up))
-        elif kind == "Stringer" and n == 1 and posts:  # the single I-section is the post under the landing
-            f, at, y = posts[0]
-            c = (f["lo"] + f["hi"]) / 2.0
-            out.append((row, pt(f, at, c, ground), pt(f, at, c, y - 0.05), (1.0, 0.0, 0.0)))
-        elif kind == "Stringer":
-            # the deepest section carries the flights, two per flight, upper flight first; what is left
-            # over and the lighter section frame the landings
-            use = min(n, 2 * (n // 2), len(slots)) if h >= main else 0
-            taken = slots[:use]
-            for f, side in taken:
-                x = f[side]
-                y0, y1 = (ground + s * rise - h / 2.0 for s in (f["steps"][0] - 1, f["steps"][-1]))
-                out.append((row, pt(f, f["at"][0], x, y0), pt(f, f["at"][-1] + f["sgn"] * f["going"], x, y1), up))
-            slots = slots[use:]
-            edges += [(f, f["at"][0], ground + (f["steps"][0] - 1) * rise) for f, side in taken if side == "lo" and f["steps"][0] > 1]
-            for _ in range(n - use):
-                if edges:
-                    f, at, y = edges.pop(0 if h < main else -1)
-                    out.append((row, pt(f, at, f["lo"], y - h / 2.0), pt(f, at, f["hi"], y - h / 2.0), up))
-        elif kind == "Handrail" and by_size:
-            for side in ("lo", "hi")[:n]:
-                f = by_size[0]
-                y0, y1 = (ground + s * rise + 0.9 for s in (f["steps"][0], f["steps"][-1]))
-                out.append((row, pt(f, f["at"][0], f[side], y0), pt(f, f["at"][-1], f[side], y1), up))
-        elif kind == "Base Plate" and posts:
-            f, at, _ = posts[0]
-            c = (f["lo"] + f["hi"]) / 2.0
-            out.append((row, pt(f, at, c - length / 2.0, ground), pt(f, at, c + length / 2.0, ground), up))
+            y, m = level(n), at + f["sgn"] * f["going"] / 2.0
+            if tread:
+                part(tread, pt(f, m, f["lo"] + half, y), pt(f, m, f["hi"] - half, y), face=axis(f, -f["sgn"], 0.0), k="tread")
+            for w in rows.get("Tread Clip", [])[:1]:
+                for side, inward in (("lo", 1.0), ("hi", -1.0)):
+                    x, e = f[side] + inward * (half + 0.025), min(w[3], f["going"] - 0.04) / 2.0
+                    part(w, pt(f, m - e, x, y - 0.08), pt(f, m + e, x, y - 0.08), (0.0, -1.0, 0.0), face=axis(f, 0.0, inward))
+
+    # plates under the first flight and cleats at the floor beam
+    if main and flights:
+        f, g = flights[0], flights[-1]
+        for w, side in zip((rows.get("Base Plate", []) * 2)[:2], ("lo", "hi")):
+            dirs = (1.0, 0.0) if w[3] >= 0.2 else (0.0, 1.0)  # the long side follows the flight
+            c, e = f["at"][0] + f["sgn"] * 0.15, w[3] / 2.0
+            part(w, pt(f, c - e * dirs[0], f[side] - e * dirs[1], ground + 0.006), pt(f, c + e * dirs[0], f[side] + e * dirs[1], ground + 0.006))
+        for w in rows.get("Cleat Angle", [])[:1]:
+            for side, inward in (("lo", 1.0), ("hi", -1.0)):
+                x, y = g[side] + inward * (half + 0.035), level(g["steps"][-1])
+                along = g["at"][-1] + g["sgn"] * (g["going"] - 0.035)
+                part(w, pt(g, along, x, y - 0.27), pt(g, along, x, y - 0.07), axis(g, g["sgn"], 0.0))
+
+    # handrail on every open edge: a rail along it and a post at each end and change of slope
+    for w in rows.get("Handrail", [])[:1]:
+        edges: list[tuple[Point, Point]] = []
+        for f in flights:
+            y0, y1 = level(f["steps"][0]), level(f["steps"][-1])
+            edges += [(pt(f, f["at"][0], f[s], y0), pt(f, f["at"][-1], f[s], y1)) for s in ("lo", "hi") if not _at_wall(f[s], walls[f["k"] ^ 1])]
+        for q in landings:
+            f, g, y = q["f"], q["g"], level(q["step"])
+            for s in ("lo", "hi"):
+                leaves = q["kind"] == "corner" and abs(g["at"][0] - q[s]) < 0.3
+                if not leaves and not _at_wall(q[s], walls[f["k"] ^ 1]):
+                    edges.append((pt(f, q["a"], q[s], y), pt(f, q["b"], q[s], y)))
+            if q["kind"] != "straight" and not _at_wall(q["b"], walls[f["k"]]):
+                edges.append((pt(f, q["b"], q["lo"], y), pt(f, q["b"], q["hi"], y)))
+        ends: dict[tuple[float, float], list[float]] = defaultdict(list)
+        for a, b in edges:
+            if math.dist(a, b) < 0.1:
+                continue
+            part(w, (a[0], a[1] + rail, a[2]), (b[0], b[1] + rail, b[2]))
+            for e in (a, b):
+                spot = next((s for s in ends if math.dist(s, (e[0], e[2])) < 0.12), (e[0], e[2]))
+                ends[spot].append(e[1])
+        for (x, z), ys in ends.items():
+            part(w, (x, min(ys) - 0.01, z), (x, max(ys) + rail, z), (1.0, 0.0, 0.0))
     return out
+
+
+def _at_wall(v: float, walls: list[float]) -> bool:
+    return any(abs(v - w) < 0.6 for w in walls)

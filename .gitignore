@@ -26,6 +26,7 @@ out/
 !data/*.json
 *.html
 !engine/viewer/viewer.html
+!engine/viewer/sheets.html
 !tests/fixtures/**
 private_fingerprints.txt
 .env

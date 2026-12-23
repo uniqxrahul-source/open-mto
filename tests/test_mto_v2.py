@@ -802,11 +802,78 @@ def test_stairs_follow_the_numbered_steps_of_the_floor_plan():
     assert [(f["steps"][0], f["steps"][-1]) for f in flights] == [(1, 10), (11, 16)]
     want = [(0, "Tread Plate", 0.005, 1.5, 16), (1, "Stringer", 0.26, 3.0, 4), (2, "Stringer", 0.15, 1.5, 2), (3, "Stringer", 0.25, 1.5, 1)]
     got = place_stair(flights, 16, 0.0, 3.2, want)
-    treads = [g for g in got if g[0] == 0]
-    assert len(treads) == 16 and abs(treads[0][1][1] - 0.2) < 1e-6 and abs(treads[-1][1][1] - 3.2) < 1e-6
-    assert [sum(g[0] == r for g in got) for r in (1, 2, 3)] == [4, 2, 1]
-    post = next(g for g in got if g[0] == 3)
-    assert abs(post[1][0] - 3.3) < 1e-6 and post[1][1] == 0.0 and abs(post[2][1] - 1.95) < 1e-6  # under the landing
+    treads = [g for g in got if g["row"] == 0]
+    assert len(treads) == 16 and abs(treads[0]["a"][1] - 0.2) < 1e-6 and abs(treads[-1]["a"][1] - 3.2) < 1e-6
+    posts = [g for g in got if g.get("post")]
+    assert len(posts) == 2 and all(g["row"] == 3 and abs(g["a"][0] - 3.3) < 1e-6 and g["a"][1] == 0.0 for g in posts)  # under the landing
+    # a whole stair: two stringers per flight and their level ends, four landing beams, one landing plate
+    assert sum(g["row"] == 1 for g in got) == 6 and sum(g["row"] == 2 for g in got) == 4 and sum(g["row"] is None for g in got) == 1
+
+
+def test_a_stray_line_beside_the_steps_does_not_move_a_flight():
+    from engine.positions_details import stair_flights, stair_landings
+
+    # 6 steps along +x, then a corner and 6 more along -z; a longer beam line ends beside the last step
+    chain = [(i + 1, 0.3 * i + 0.05, 0.3) for i in range(6)] + [(i + 7, 1.6, -0.05 - 0.3 * i) for i in range(6)]
+    lines = [(0.3 * i, 0.0, 0.3 * i, 1.5) for i in range(6)] + [(1.5, -0.3 * i, 3.1, -0.3 * i) for i in range(6)] + [(1.5, -2.0, 1.5, 0.0)]
+    flights = stair_flights(chain, lines)
+    assert [(f["lo"], f["hi"]) for f in flights] == [(0.0, 1.5), (1.5, 3.1)]
+    (landing,) = stair_landings(flights)
+    assert landing["kind"] == "corner" and abs(landing["a"] - 1.5) < 1e-6 and abs(landing["b"] - 3.1) < 1e-6
+
+
+def test_level_lines_count_before_the_text_that_stands_above_them():
+    from engine.positions import _levels
+
+    marks = [("TOP LEVEL (+8.50M.)", 8.5), ("EAVE LEVEL (+8.00M.)", 8.0), ("FLOOR (+4.00 M.)", 4.0), ("GROUND FLOOR (+0.30 M.)", 0.3)]
+    texts = [(50.0, 100.0 + v + 0.5, t) for t, v in marks]
+    lines = [(48.0, 100.0 + v, 56.0, 100.0 + v, 8.0, "S") for _, v in marks]
+    assert abs(_levels({"unit_to_m": 1.0, "texts": texts, "struct_segs": lines})[0] - 100.0) < 0.001
+    assert abs(_levels({"unit_to_m": 1.0, "texts": texts, "struct_segs": []})[0] - 100.5) < 0.001  # only the text to go by
+
+
+def test_slab_outline_is_a_closed_area_with_a_level_note():
+    from engine.surroundings import slab_outlines
+
+    def box(x0, z0, x1, z1):
+        return [(x0, z0, x1, z0), (x1, z0, x1, z1), (x1, z1, x0, z1), (x0, z1, x0, z0)]
+
+    # two rooms share a beam drawn as a double line; only the first has the note. Beam ends stop 8 cm short
+    segs = box(0, 0, 5, 6)[:3] + [(0, 5.92, 0, 0.08)] + box(0, 6.2, 3, 9) + [(8, 0, 8, 9), (8, 0, 20, 0)]
+    slabs = slab_outlines(segs, [(2.0, 3.0), (12.0, 5.0)])  # the second note stands in an open area
+    size = lambda p: abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:] + p[:1]))) / 2.0
+    assert len(slabs) == 2 and abs(sum(size(p) for p in slabs) - (5 * 6.1 + 3 * 2.9)) < 1.0
+    assert slab_outlines(segs, []) == [] and slab_outlines(segs, [(12.0, 5.0)]) == []
+
+
+def test_surroundings_follow_the_columns_and_never_change_the_weight():
+    from engine.surroundings import build_surroundings, drawn_openings
+    from engine.view3d import PLACEMENTS_EXAMPLE, build_view
+
+    # a door (with its shutter box) and a window with an inner frame on the elevation of grid B
+    def box(x0, y0, x1, y1, layer):
+        return [(x0, y0, x1, y0, 1.0, layer), (x1, y0, x1, y1, 1.0, layer), (x1, y1, x0, y1, 1.0, layer), (x0, y1, x0, y0, 1.0, layer)]
+
+    segs = box(102, 50, 106, 54, "Doors") + [(102, 54.5, 106, 54.5, 1.0, "Doors")] + box(102, 55, 106, 56, "WIN") + box(102.1, 55.1, 105.9, 55.9, "WIN") + box(110, 50, 112, 52, "Beam")
+    ctx = {"unit_to_m": 1.0, "struct_segs": segs, "texts": [(105.0, 45.0, "SIDE WALL ELEVATION @ GL. B")]}
+    grid = {"num": {"1": 0.0, "2": 8.0, "3": 16.0}, "let": {"A": 0.0, "B": 12.0}}
+    found = drawn_openings(ctx, [50.0], grid, lambda c, labels, coord: [(60.0, -100.0, 1.0)], lambda t: ["B"])
+    assert [(o["kind"], o["wall"], o["from"], o["to"], o["bottom"], o["top"]) for o in found] == [("door", "B", 2.0, 6.0, 0.0, 4.5), ("window", "B", 2.0, 6.0, 5.0, 6.0)]
+
+    cols = [{"type": "Column", "profile": "UC", "a": [x, 0.0, z], "b": [x, 7.0, z]} for x in (0.0, 12.0) for z in (0.0, 8.0, 16.0)]
+    cols.append({"type": "Column", "profile": "UC", "a": [6.0, 0.0, 8.0], "b": [6.0, 7.5, 8.0]})  # inside the building
+    purlins = [{"type": "Purlin", "profile": "Z", "a": [x, 7.2, 0.0], "b": [x, 7.2, 8.0]} for x in (1.0, 2.5, 4.0, 9.0)]
+    grids = {"numbered": [["1", 0.0], ["2", 8.0], ["3", 16.0]], "lettered": [["A", 0.0], ["B", 12.0]]}
+    env = build_surroundings({"wall_top": 8.0, "wall_thickness": 0.2, "floor_top": 0.3, "openings": found}, cols + purlins, grids, lambda p: 0.2)
+    assert len(env["walls"]) == 4 and [len(w["holes"]) for w in env["walls"] if w["holes"]] == [2]
+    assert len(env["roof"]) == 2 and abs(env["roof"][0][0][1] - 7.31) < 1e-6  # on top of the purlins; no sheet over the 5 m gap
+    assert build_surroundings({}, cols, grids, lambda p: 0.2) == {"roof": [], "floors": [], "walls": []}  # nothing written, nothing drawn
+
+    records = load_catalog().records
+    result = {"steel_rows": [{"drawing_ref": "S-1", "member_mark": "Column", "profile": "UC 254x254x89", "grade": "S355", "qty": 4, "length_m": 6.0, "remarks": ""}], "model": {"grids": grids, "members": []}}
+    bare = build_view(result, records, {"grids": PLACEMENTS_EXAMPLE["grids"]})
+    full = build_view(result, records, {k: PLACEMENTS_EXAMPLE[k] for k in ("grids", "surroundings")})
+    assert full["env"]["floors"] and (full["total_kg"], full["shown_kg"], full["members"]) == (bare["total_kg"], bare["shown_kg"], bare["members"])
 
 
 def test_view3d_reports_what_is_not_shown_and_takes_agent_placements(tmp_path):
@@ -850,3 +917,72 @@ def test_view3d_reports_what_is_not_shown_and_takes_agent_placements(tmp_path):
     assert "</script><b>x" not in page and "UB 457x191x67" in page and "/*DATA*/" not in page and "<script src" not in page
     r = subprocess.run(cli + ["view3d", "--example"], capture_output=True, text=True, check=True)
     assert build_view({"steel_rows": rows, "model": None}, records, json.loads(r.stdout))["members"]
+
+
+def _dimensioned_sheet(k, x0=100.0, y0=100.0, bays=(6000, 6000, 5500, 7000, 4800, 6200), rot=0):
+    """A made-up PDF sheet: grid lines, one dimension line and its figures, drawn at `k` mm per point."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=1000, height=700)
+    x = x0
+    page.draw_line((x0, y0), (x0 + sum(bays) / k, y0))
+    page.draw_line((x0, y0 - 8), (x0, y0 + 420))
+    for b in bays:
+        page.insert_text((x + b / k / 2 - 10, y0 - 3), str(b), fontsize=9)
+        x += b / k
+        page.draw_line((x, y0 - 8), (x, y0 + 420))
+    page.insert_text((800, 650), "SCALE 1:50", fontsize=9)
+    for i in range(12):
+        page.insert_text((60, 400 + 12 * i), "GENERAL NOTE ABOUT STEEL", fontsize=6)
+    page.set_rotation(rot)
+    return doc
+
+
+def test_sheet_scale_comes_from_the_dimensions_not_from_the_written_scale():
+    from engine.catalog import load_catalog
+    from engine.view2d import build_sheets, scale_at
+
+    for rot in (0, 270):
+        (s,) = build_sheets("made-up.pdf", _dimensioned_sheet(47.3, rot=rot).tobytes(), load_catalog().records)
+        assert s["written"] == ["1:50"] and s["scales"][0]["box"] is None and s["scales"][0]["dims"] == 6, rot
+        assert abs(scale_at(s["scales"], 500, 300) / 47.3 - 1) < 0.001
+
+
+def test_detail_box_has_its_own_scale_and_no_dimensions_means_no_scale():
+    from engine.sheet_scale import dimension_figures, scale_groups, sheet_scales
+
+    frame = [(300, 300, 500, 300), (500, 300, 500, 500), (500, 500, 300, 500), (300, 500, 300, 300)]
+    dim = [(330, 340, 430, 340), (330, 335, 330, 345), (360, 335, 360, 345), (380, 335, 380, 345), (430, 335, 430, 345)]
+    word = lambda x, y, t: (x - 6, y - 4, x + 6, y + 4, t)
+    words = [word(345, 335, "150"), word(370, 335, "100"), word(405, 335, "250"), word(380, 325, "999")]
+    (s,) = sheet_scales(words, frame + dim, 1000, 700)
+    assert s["box"] == (300, 300, 500, 500) and abs(s["k"] - 5.0) < 0.02 and s["dims"] == 3
+    assert sheet_scales([], frame + dim, 1000, 700) == []
+    assert scale_groups(dimension_figures([word(345, 335, "150")]), dim) == []  # one figure alone proves nothing
+
+
+def test_equal_pieces_in_a_row_do_not_give_a_third_of_the_scale():
+    from engine.sheet_scale import PT_MM, dimension_figures, scale_groups
+
+    k = 20 * PT_MM  # 1:20, a ladder of 200 mm rungs; every 200 is also the middle of three pieces
+    step = 200 / k
+    lines = [(100, 100, 100, 100 + 15 * step)] + [(96, 100 + i * step, 104, 100 + i * step) for i in range(16)]
+    lines += [(300, 100, 300 + 3200 / k, 100), (300, 95, 300, 105), (300 + 3200 / k, 95, 300 + 3200 / k, 105), (300, 200, 300 + 850 / k, 200), (300, 195, 300, 205), (300 + 850 / k, 195, 300 + 850 / k, 205)]
+    words = [(90, 100 + (i + 0.5) * step - 8, 97, 100 + (i + 0.5) * step + 8, "200") for i in range(15)]
+    words += [(300 + 1600 / k - 9, 90, 300 + 1600 / k + 9, 97, "3200"), (300 + 425 / k - 8, 190, 300 + 425 / k + 8, 197, "0.85")]
+    top = scale_groups(dimension_figures(words), lines)[0]
+    assert abs(top["k"] / k - 1) < 0.005 and top["dims"] == 17
+
+
+def test_written_scale_only_confirms_and_far_places_are_not_confirmed():
+    from engine.sheet_scale import PT_MM, page_lines, sheet_scales
+    from engine.view2d import confirmed_at, page_words
+
+    page = _dimensioned_sheet(75 * PT_MM, bays=(3000,) * 6)[0]
+    words, lines = page_words(page)[0], page_lines(page)
+    assert sheet_scales(words, lines, 1000, 700) == []  # six times the same figure could also be another scale
+    assert sheet_scales(words, lines, 1000, 700, (50.0,)) == []  # and a written scale that disagrees does not help
+    (s,) = sheet_scales(words, lines, 1000, 700, (75.0,))
+    assert s["box"] is None and s["dims"] == 6
+    assert confirmed_at([s], 1000, 700, [200, 110]) and not confirmed_at([s], 1000, 700, [200, 600])

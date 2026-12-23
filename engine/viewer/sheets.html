@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Steel MTO - 2D sheets</title>
+<style>
+*{box-sizing:border-box}body{margin:0;display:flex;height:100vh;font:14px/1.45 system-ui,"Segoe UI",sans-serif;color:#1d2730;background:#fff}
+aside{width:330px;flex:none;overflow:auto;padding:14px 16px;border-right:1px solid #d5dce1}
+main{flex:1;position:relative;min-width:0;background:#8d979e;overflow:hidden}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+h1{font-size:16px;margin:0 0 10px}h2{font-size:13px;margin:18px 0 6px}p{margin:4px 0}.mute{color:#5d6b77;font-size:12.5px}
+button{font:inherit;padding:6px 11px;border:1px solid #b6c1c9;border-radius:5px;background:#fff;color:inherit;cursor:pointer}button:hover{border-color:#1f6f8b}button:disabled{color:#8a969f;border-color:#d5dce1;cursor:default}button[aria-pressed=true]{background:#1f6f8b;border-color:#1f6f8b;color:#fff}
+button:focus-visible,input:focus-visible{outline:2px solid #e07b1a;outline-offset:1px}
+#pages{display:flex;flex-wrap:wrap;gap:6px}#tools{position:absolute;left:12px;top:12px;display:flex;flex-wrap:wrap;gap:6px}
+#scale{border-left:4px solid #2f8f4e;padding:4px 0 4px 10px}#scale.bad{border-color:#d02c2c}
+#read{position:absolute;right:12px;top:12px;max-width:330px;background:#fff;border-radius:6px;padding:10px 14px;box-shadow:0 2px 10px #0003;display:none}#read b.big{font-size:22px;display:block}
+#hint{position:absolute;left:12px;bottom:10px;background:#ffffffe0;padding:4px 9px;border-radius:4px;font-size:12.5px}
+table{border-collapse:collapse;width:100%;font-size:12.5px}td,th{text-align:left;padding:3px 6px 3px 0;border-bottom:1px solid #e4e9ec;font-weight:400}th{color:#5d6b77}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}tr[data-i]{cursor:pointer}tr[data-i]:hover{background:#eef4f6}
+.off{color:#d02c2c;font-weight:600}.good{color:#2f7a45;font-weight:600}form{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}select{font:inherit;padding:5px;border:1px solid #b6c1c9;border-radius:5px;background:#fff}#ratio input{width:88px;padding:5px}#ratio input:first-child{width:48px}#ratio button{padding:6px 9px}#ratio label{display:flex;align-items:center;gap:6px;width:100%}input[type=number]{width:120px;font:inherit;padding:5px;border:1px solid #b6c1c9;border-radius:5px}
+</style>
+</head>
+<body>
+<aside>
+  <h1 id="title"></h1>
+  <div id="pages"></div>
+  <h2>Scale</h2>
+  <div id="scale"></div>
+  <h2>Measured here</h2>
+  <div id="mine"></div>
+  <div id="theirs"></div>
+  <div id="rows"></div>
+</aside>
+<main id="stage">
+  <canvas id="c"></canvas>
+  <div id="tools"><button id="tm" aria-pressed="true">Measure</button><button id="tl" aria-pressed="false">Pick a line</button><button id="undo" title="Ctrl+Z">Undo</button><button id="redo" title="Ctrl+Y">Redo</button><button id="fit">Whole sheet</button><button id="dark" aria-pressed="true">Dark lines</button></div>
+  <div id="read" role="status"></div>
+  <div id="hint"></div>
+</main>
+<script>
+const D=/*DATA*/null,$=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d'),stage=$('stage');
+const el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+// units in mm; the result unit and precision are only for showing, lengths are kept exact
+const PAPER={mm:1,cm:10,in:25.4,pt:25.4/72},REAL={mm:1,cm:10,m:1000,in:25.4,ft:304.8,yd:914.4},DIGITS=[0,1,2,3,4];
+const fmt=()=>saved.fmt||{u:'m',d:3},num=mm=>(mm/REAL[fmt().u]).toFixed(fmt().d),M=mm=>num(mm)+' '+fmt().u,R=k=>'1:'+(k/D.ptmm).toFixed(1).replace(/\.0$/,'');
+async function unzip(b){const u=Uint8Array.from(atob(b),c=>c.charCodeAt(0));return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip')))}
+let n=-1,P=null,z=1,ox=0,oy=0,tool='measure',dark=true,from=null,snap=null,sel=null,lit=-1,shown=null;
+const store='sheets:'+D.title;let saved={};try{saved=JSON.parse(localStorage.getItem(store))||{}}catch(e){}
+const keep=()=>{try{localStorage.setItem(store,JSON.stringify(saved))}catch(e){}},mine=()=>(saved[n]=saved[n]||{m:[],s:[]});
+
+// --- undo and redo, for each page: lines and scales as they were before every change
+const past={},next={},steps=(o)=>o[n]=o[n]||[];
+function mark(){steps(past).push(JSON.stringify(mine()));next[n]=[]}
+function undo(){if(from){from=null;hint();draw();return}if(!P)return;
+  if(steps(past).length){steps(next).push(JSON.stringify(mine()));saved[n]=JSON.parse(past[n].pop())}
+  else if(mine().m.length){steps(next).push(JSON.stringify(mine()));mine().m.pop()}else return;changed()}
+function redo(){if(!P||!steps(next).length)return;steps(past).push(JSON.stringify(mine()));saved[n]=JSON.parse(next[n].pop());changed()}
+function changed(){if(tool=='area')use('measure');lit=-1;shown=sel=null;$('read').style.display='none';keep();side();draw()}
+
+// --- lines, kept in squares of 40 pt so the ones near the cursor are found at once
+const CELL=40;
+function index(a){const ix=new Map();for(let i=0;i<a.length;i+=4){const x0=a[i],y0=a[i+1],x1=a[i+2],y1=a[i+3],s=Math.ceil(Math.hypot(x1-x0,y1-y0)/20)+1;let last;
+  for(let j=0;j<=s;j++){const k=Math.floor((x0+(x1-x0)*j/s)/CELL)*1e4+Math.floor((y0+(y1-y0)*j/s)/CELL);if(k===last)continue;last=k;let q=ix.get(k);if(!q)ix.set(k,q=[]);if(q[q.length-1]!==i)q.push(i)}}return {a,ix}}
+function near(L,x,y,r){const out=new Set(),c=v=>Math.floor(v/CELL);for(let a=c(x-r)-1;a<=c(x+r)+1;a++)for(let b=c(y-r)-1;b<=c(y+r)+1;b++)for(const i of L.ix.get(a*1e4+b)||[])if(foot(L.a,i,x,y).d<=r)out.add(i);return [...out]}
+function foot(a,i,x,y){const dx=a[i+2]-a[i],dy=a[i+3]-a[i+1],t=Math.min(1,Math.max(0,((x-a[i])*dx+(y-a[i+1])*dy)/(dx*dx+dy*dy||1))),px=a[i]+t*dx,py=a[i+1]+t*dy;return {x:px,y:py,t,d:Math.hypot(px-x,py-y)}}
+function meet(a,i,b,j,slack=.6){const x1=a[i],y1=a[i+1],dx=a[i+2]-x1,dy=a[i+3]-y1,ex=b[j+2]-b[j],ey=b[j+3]-b[j+1],q=dx*ey-dy*ex,la=Math.hypot(dx,dy),lb=Math.hypot(ex,ey);if(Math.abs(q)<.05*la*lb)return null;
+  const t=((b[j]-x1)*ey-(b[j+1]-y1)*ex)/q,u=((b[j]-x1)*dy-(b[j+1]-y1)*dx)/q;return t<-slack/la||t>1+slack/la||u<-slack/lb||u>1+slack/lb?null:{x:x1+t*dx,y:y1+t*dy,t}}
+
+function findSnap(x,y){const r=11/z,a=P.lines.a,hit=near(P.lines,x,y,r).sort((i,j)=>foot(a,i,x,y).d-foot(a,j,x,y).d).slice(0,40),c=[];
+  const put=(px,py,k,w)=>{const d=Math.hypot(px-x,py-y);if(d<=r)c.push({x:px,y:py,k,v:d+w*r})};
+  hit.forEach((i,n)=>{put(a[i],a[i+1],'end',0);put(a[i+2],a[i+3],'end',0);for(let m=n+1;m<hit.length;m++){const q=meet(a,i,a,hit[m]);if(q)put(q.x,q.y,'crossing',.05)}});
+  for(const i of near(P.whole,x,y,r)){const b=P.whole.a;put((b[i]+b[i+2])/2,(b[i+1]+b[i+3])/2,'middle',.25);
+    if(from){const dx=b[i+2]-b[i],dy=b[i+3]-b[i+1],t=((from.x-b[i])*dx+(from.y-b[i+1])*dy)/(dx*dx+dy*dy);if(t>0&&t<1)put(b[i]+t*dx,b[i+1]+t*dy,'square to line',.3)}}
+  if(!c.length)hit.slice(0,1).forEach(i=>{const f=foot(a,i,x,y);c.push({x:f.x,y:f.y,k:'on line',v:0})});
+  return c.sort((p,q)=>p.v-q.v)[0]||null}
+
+// --- scale: set by hand, else the detail box around the place, else the sheet
+function scaleAt(x,y){const h=[...mine().s].reverse(),all=[...h.filter(s=>s.box),...P.scales.filter(s=>s.box),...h.filter(s=>!s.box),...P.scales.filter(s=>!s.box)];return all.find(s=>!s.box||x>=s.box[0]&&x<=s.box[2]&&y>=s.box[1]&&y<=s.box[3])||null}
+const sure=(s,p)=>s.hand||s.box||(p.x>=s.near[0]-.06*P.w&&p.x<=s.near[2]+.06*P.w&&p.y>=s.near[1]-.06*P.h&&p.y<=s.near[3]+.06*P.h);
+function len(a,b){const s=scaleAt(a.x,a.y),t=scaleAt(b.x,b.y);return s?{mm:Math.hypot(a.x-b.x,a.y-b.y)*s.k,s,two:t!==s,far:!(sure(s,a)&&sure(s,b))}:null}
+
+// --- drawing: the sheet is redrawn sharp shortly after every move
+const buf=document.createElement('canvas');let bufAt=null,job=0,timer=0;
+async function sharp(){const id=++job,W=cv.width,H=cv.height,q=devicePixelRatio||1,v={z,ox,oy},page=P,least=dark?1.25/z:0,ink=dark;
+  const t=page.svg.replace(/transform="matrix\(([^)]*)\)" stroke-width="([^"]*)"/g,(m,a,w)=>{const c=a.split(',').map(Number),s=Math.sqrt(Math.abs(c[0]*c[3]-c[1]*c[2]))||1;return `transform="matrix(${a})" stroke-width="${Math.max(+w,least/s)}"`})
+    .replace(/(stroke|fill)="#([0-9a-f]{6})"/g,(m,k,h)=>{if(!ink)return m;const r=parseInt(h.slice(0,2),16),e=parseInt(h.slice(2,4),16),b=parseInt(h.slice(4),16);return Math.max(r,e,b)-Math.min(r,e,b)<25&&r<215?`${k}="#000"`:m})
+    .replace(/width="[^"]*" height="[^"]*" viewBox="[^"]*"/,`width="${W}" height="${H}" viewBox="${-v.ox/v.z} ${-v.oy/v.z} ${W/q/v.z} ${H/q/v.z}"`);
+  const im=new Image(),u=URL.createObjectURL(new Blob([t],{type:'image/svg+xml'}));im.src=u;try{await im.decode()}catch(e){}
+  if(id==job&&page===P){buf.width=W;buf.height=H;buf.getContext('2d').drawImage(im,0,0);bufAt={...v,page};draw()}URL.revokeObjectURL(u)}
+const later=ms=>{clearTimeout(timer);timer=setTimeout(sharp,ms)};
+const sx=x=>x*z+ox,sy=y=>y*z+oy;
+function arrow(a,b,col,txt,w=2){const x0=sx(a.x),y0=sy(a.y),x1=sx(b.x),y1=sy(b.y),L=Math.hypot(x1-x0,y1-y0)||1,ux=(x1-x0)/L,uy=(y1-y0)/L;g.strokeStyle=g.fillStyle=col;g.lineWidth=w;g.beginPath();g.moveTo(x0,y0);g.lineTo(x1,y1);
+  [[x0,y0],[x1,y1]].forEach(([x,y])=>{g.moveTo(x-uy*6,y+ux*6);g.lineTo(x+uy*6,y-ux*6)});g.stroke();
+  if(txt){g.font='600 13px system-ui';const m=g.measureText(txt).width,x=(x0+x1)/2-uy*14,y=(y0+y1)/2+ux*14;g.fillStyle='#fff';g.fillRect(x-m/2-4,y-10,m+8,20);g.fillStyle=col;g.textAlign='center';g.textBaseline='middle';g.fillText(txt,x,y)}}
+function draw(){if(!P)return;const q=devicePixelRatio||1;g.setTransform(q,0,0,q,0,0);g.clearRect(0,0,cv.width,cv.height);g.fillStyle='#fff';g.fillRect(ox,oy,P.w*z,P.h*z);
+  if(bufAt&&bufAt.page===P){const k=z/bufAt.z;g.drawImage(buf,ox-bufAt.ox*k,oy-bufAt.oy*k,buf.width/q*k,buf.height/q*k)}
+  P.scales.filter(s=>s.box).concat(mine().s.filter(s=>s.box)).forEach(s=>{g.strokeStyle='#2f8f4e';g.lineWidth=1.5;g.setLineDash([6,4]);g.strokeRect(sx(s.box[0]),sy(s.box[1]),(s.box[2]-s.box[0])*z,(s.box[3]-s.box[1])*z);g.setLineDash([])});
+  mine().m.forEach((m,i)=>{const l=len(m.a,m.b);arrow(m.a,m.b,lit==i?'#e07b1a':'#c2243d',l?M(l.mm)+(l.far?' ?':''):'no scale',lit==i?3:2)});
+  if(shown)arrow(shown.a,shown.b,'#6a3fb5',shown.t,3);
+  if(sel){g.lineCap='round';g.strokeStyle='#ffb30066';g.lineWidth=10;g.beginPath();g.moveTo(sx(sel.w[0].x),sy(sel.w[0].y));g.lineTo(sx(sel.w[1].x),sy(sel.w[1].y));g.stroke();const p=sel.all?sel.w:sel.p;g.strokeStyle='#e0470a';g.lineWidth=4;g.beginPath();g.moveTo(sx(p[0].x),sy(p[0].y));g.lineTo(sx(p[1].x),sy(p[1].y));g.stroke();g.lineCap='butt'}
+  if(from&&snap&&tool=='area'){g.strokeStyle='#2f8f4e';g.lineWidth=2;g.setLineDash([6,4]);g.strokeRect(sx(from.x),sy(from.y),(snap.x-from.x)*z,(snap.y-from.y)*z);g.setLineDash([])}
+  else if(from&&snap){const l=len(from,snap);arrow(from,snap,'#c2243d',l?M(l.mm):'no scale')}
+  if(snap&&tool=='measure'){const x=sx(snap.x),y=sy(snap.y);g.strokeStyle='#e0470a';g.lineWidth=2;g.beginPath();
+    if(snap.k=='end')g.rect(x-6,y-6,12,12);else if(snap.k=='crossing'){g.moveTo(x-6,y-6);g.lineTo(x+6,y+6);g.moveTo(x+6,y-6);g.lineTo(x-6,y+6)}else if(snap.k=='middle'){g.moveTo(x-7,y+6);g.lineTo(x+7,y+6);g.lineTo(x,y-7);g.closePath()}else if(snap.k)g.arc(x,y,6,0,7);else{g.moveTo(x-8,y);g.lineTo(x+8,y);g.moveTo(x,y-8);g.lineTo(x,y+8)}g.stroke();
+    if(snap.k){g.font='12px system-ui';g.textAlign='left';g.textBaseline='middle';g.fillStyle='#e0470a';g.fillText(snap.k,x+11,y-11)}}}
+
+// --- side panel
+function table(head,rows,click){const t=el('table'),h=el('tr');head.forEach((x,i)=>h.append(el('th',x,i?'n':'')));t.append(h);rows.forEach((r,i)=>{const tr=el('tr');if(click){tr.dataset.i=i;tr.onclick=()=>click(i)}r.forEach((x,j)=>{const d=x&&x.c?el('td',x.t,'n '+x.c):el('td',x,j?'n':'');tr.append(d)});t.append(tr)});return t}
+const diff=(a,b)=>{const d=(a-b)*1000;return {t:(d>0?'+':'')+d.toFixed(0)+' mm',c:Math.abs(d)<=Math.max(15,b*4)?'good':'off'}};
+function side(){buttons();document.querySelectorAll('#pages button').forEach((b,i)=>b.setAttribute('aria-pressed',i==n));
+  const S=$('scale'),main=mine().s.find(s=>!s.box)||P.scales.find(s=>!s.box),boxes=[...mine().s,...P.scales].filter(s=>s.box);S.replaceChildren();S.className=main||boxes.length?'':'bad';
+  if(main)S.append(el('b',R(main.k)),el('p',main.hand?'Set by you.':`Checked: ${main.dims} written dimensions agree within ${Math.max(.01,main.spread).toFixed(2)}%.`));
+  else S.append(el('b',boxes.length?'Each detail has its own scale':'Scale not sure'),el('p',boxes.length?'Outside the green boxes there is no scale yet. Measure a known length and check it.':'Measure a length you know, then type what it should be.'));
+  if(boxes.length)S.append(el('p','Detail boxes (green): '+boxes.map(s=>R(s.k)).join(', ')+'.','mute'));
+  if(P.written.length)S.append(el('p','Written on the sheet: '+P.written.join(', ')+(main&&!main.hand&&!P.written.some(w=>Math.abs(+w.slice(2)*D.ptmm/main.k-1)<.01)?'. Not used: the dimensions say otherwise.':'.'),'mute'));
+  S.append(ratioForm(main));
+  if(mine().s.length){const b=el('button','Back to the automatic scale');b.onclick=()=>{mark();mine().s=[];keep();side();draw()};S.append(b)}
+  const L=$('mine');L.replaceChildren();const ms=mine().m;
+  if(!ms.length)L.append(el('p','Nothing yet. Click two points on the sheet.','mute'));
+  else{L.append(table(['Line','Length'],ms.map((m,i)=>{const l=len(m.a,m.b);return [String(i+1),l?M(l.mm)+(l.far?' ?':''):'no scale']}),i=>{lit=i;go(ms[i]);tell(ms[i])}));
+    const u=el('button','Clear all'),c=el('button','Copy');u.onclick=()=>{mark();mine().m=[];changed()};c.onclick=()=>navigator.clipboard.writeText(ms.map((m,i)=>{const l=len(m.a,m.b);return P.name+'\t'+(i+1)+'\t'+(l?num(l.mm)+'\t'+fmt().u:'')}).join('\n')).then(()=>{c.textContent='Copied'});const d=el('p');d.append(u,' ',c);L.append(d)}
+  const T=$('theirs');T.replaceChildren();if(P.theirs.length){T.append(el('h2','Measured in the PDF, checked with this scale'),table(['No.','PDF','Here','Difference'],P.theirs.map((m,i)=>{const l=len(p2(m.a),p2(m.b));return [String(i+1),m.m.toFixed(2)+' m',l?M(l.mm):'-',l?diff(l.mm/1000,m.m):'-']}),i=>{const m=P.theirs[i];shown={a:p2(m.a),b:p2(m.b),t:m.m.toFixed(2)+' m'};go(shown)}))}
+  const Q=$('rows');Q.replaceChildren();if(P.rows.length)Q.append(el('h2','MTO rows from this sheet'),table(['Member','Pieces','Length'],P.rows.map(r=>[r.t+', '+r.p,String(r.q),(+r.l).toFixed(3)])))}
+const FAR='Not confirmed here: no written dimension around this place has the scale of the sheet, and views can have their own scale. Check one length you know first.';
+function pickOne(opts,v,label){const s=el('select');s.setAttribute('aria-label',label);Object.keys(opts).forEach(k=>{const o=el('option',k);o.value=k;s.append(o)});s.value=v;return s}
+function ratioForm(main){const f=el('form'),n1=el('input'),n2=el('input'),u1=pickOne(PAPER,'mm','Unit on paper'),u2=pickOne(REAL,fmt().u,'Real unit'),d=pickOne(Object.fromEntries(DIGITS.map(i=>[(10**-i).toFixed(i),1])),(10**-fmt().d).toFixed(fmt().d),'Precision');f.id='ratio';
+  [[n1,'Length on paper'],[n2,'Real length']].forEach(([i,a])=>{i.type='number';i.min=0;i.step='any';i.setAttribute('aria-label',a)});
+  const fill=()=>{n1.value=1;n2.value=main?+(main.k/D.ptmm*PAPER[u1.value]/REAL[u2.value]).toPrecision(6):''};let typed=false;fill();n1.oninput=n2.oninput=()=>{typed=true};u1.onchange=u2.onchange=()=>{if(!typed)fill()};
+  const row=(...x)=>{const l=el('label');l.append(...x);return l},ok=el('button','OK'),area=el('button','For an area');area.type='button';
+  const k=()=>+n1.value>0&&+n2.value>0?+n2.value*REAL[u2.value]/(+n1.value*PAPER[u1.value])*D.ptmm:0,show=()=>{saved.fmt={u:u2.value,d:DIGITS.find(i=>(10**-i).toFixed(i)==d.value)};keep()};
+  f.append(row(n1,u1,'=',n2,u2),row('Precision',d,ok,area));f.onsubmit=e=>{e.preventDefault();show();if(typed&&k())setScale(k());else{side();draw()}};area.onclick=()=>{show();if(k())askArea(k())};return f}
+function setScale(k,box=null){mark();if(!box)mine().s=mine().s.filter(q=>q.box);else mine().s=mine().s.filter(q=>String(q.box)!=String(box));mine().s.push({box,k,hand:1});keep();side();draw()}
+let areaK=0;function askArea(k){use('area');areaK=k;hint()}
+const p2=a=>({x:a[0],y:a[1]});
+function go(m){const w=stage.clientWidth,h=stage.clientHeight,d=Math.hypot(m.a.x-m.b.x,m.a.y-m.b.y);z=Math.min(12,.45*Math.min(w,h)/Math.max(d,5));ox=w/2-(m.a.x+m.b.x)/2*z;oy=h/2-(m.a.y+m.b.y)/2*z;draw();later(60)}
+function card(){const r=$('read');r.replaceChildren();r.style.display='block';return r}
+function tell(m){const r=card(),l=len(m.a,m.b),pt=Math.hypot(m.a.x-m.b.x,m.a.y-m.b.y);r.append(el('b',l?M(l.mm):'No scale here','big'));
+  if(l)r.append(el('p',`${Math.round(l.mm)} mm, scale ${R(l.s.k)}${l.s.hand?' set by you':''}`,'mute'));if(l&&l.two)r.append(el('p','The two ends are in areas with different scales.','off'));
+  if(l&&l.far)r.append(el('p',FAR,'off'));
+  r.append(el('p','Is the scale right? Type the length written on the drawing:','mute'));const f=el('form'),i=el('input'),b=el('button','Check'),out=el('div');i.type='number';i.min=0;i.step='any';i.placeholder='mm';i.setAttribute('aria-label','Written length in mm');f.append(i,'mm',b);
+  f.onsubmit=e=>{e.preventDefault();const w=+i.value;if(!(w>0))return;const k=w/pt,ratio='1 mm = '+(k/D.ptmm).toFixed(2)+' mm',off=l?(l.mm/w-1)*100:null,short=50/pt;out.replaceChildren();
+    // a click is good to about half a point, so a short line cannot prove a scale
+    if(l){const good=Math.abs(off)<=.2,unsure=!good&&Math.abs(off)<=Math.max(.5,short);out.append(el('p',(good?'Scale is right: ':unsure?'Not sure: ':'Scale is wrong: ')+Math.abs(off).toFixed(2)+'% '+(off<0?'short':'long')+' ('+Math.round(Math.abs(l.mm-w))+' mm).',good?'good':'off'));
+      if(unsure||good&&short>.5)out.append(el('p','Check a longer dimension to be certain.','mute'));if(good)return}
+    out.append(el('p','This length gives '+ratio+'.'));const q=el('p'),s=el('button',l&&l.s.box?'Use for this detail':'Use for the sheet'),a=el('button','Only for an area');s.onclick=()=>{setScale(k,l&&l.s.box?l.s.box:null);tell(m)};a.onclick=()=>askArea(k);q.append(s,' ',a);out.append(q)};r.append(f,out)}
+function pick(x,y){const a=P.whole.a,i=near(P.whole,x,y,8/z).sort((p,q)=>foot(a,p,x,y).d-foot(a,q,x,y).d)[0];if(i==null){sel=null;$('read').style.display='none';return draw()}
+  if(sel&&sel.i==i&&!sel.all&&foot({0:sel.p[0].x,1:sel.p[0].y,2:sel.p[1].x,3:sel.p[1].y},0,x,y).d<8/z)sel.all=true;
+  else{const L=Math.hypot(a[i+2]-a[i],a[i+3]-a[i+1]),t0=foot(a,i,x,y).t;let lo=0,hi=1;
+    for(let j=0;j<a.length;j+=4){if(j==i)continue;const m=meet(a,i,a,j,.8);if(m){if(m.t<t0-1/L&&m.t>lo)lo=m.t;if(m.t>t0+1/L&&m.t<hi)hi=m.t}}
+    if(sel&&sel.i==i&&!sel.all){lo=Math.min(lo,sel.lo);hi=Math.max(hi,sel.hi)}
+    const at=t=>({x:a[i]+t*(a[i+2]-a[i]),y:a[i+1]+t*(a[i+3]-a[i+1])});sel={i,lo,hi,w:[at(0),at(1)],p:[at(lo),at(hi)],all:lo<=0&&hi>=1,only:lo<=0&&hi>=1}}
+  const l=len(...sel.w),p=len(...sel.p),now=sel.all?l:p,r=card();r.append(el('b',now?M(now.mm):'No scale here','big'),el('p',sel.all?'Whole line':'Between crossing lines'));
+  if(now&&now.far)r.append(el('p',FAR,'off'));
+  if(!sel.only&&l)r.append(el('p',sel.all?'Piece you clicked: '+M(p.mm):'Whole line: '+M(l.mm)+'. Click further along it to add the next piece, or the same piece again for the whole line.','mute'));
+  if(now){const m=now.mm/1000,fit=P.rows.map(q=>({q,d:Math.abs(q.l-m)})).filter(q=>q.d<=Math.max(.05,.02*m)).sort((s,t)=>s.d-t.d).slice(0,4);
+    if(P.rows.length)r.append(el('h2',fit.length?'MTO rows of this sheet with about this length':'No MTO row of this sheet has this length'));if(fit.length)r.append(table(['Member','MTO','Difference'],fit.map(({q})=>[q.t+', '+q.p,(+q.l).toFixed(3),diff(m,+q.l)])))}
+  const c={x:(sel.p[0].x+sel.p[1].x)/2,y:(sel.p[0].y+sel.p[1].y)/2},b=P.labels.map(q=>[Math.hypot(q[0]-x,q[1]-y),q[2]]).sort((s,t)=>s[0]-t[0])[0];if(b&&b[0]<150)r.append(el('p','Nearest section note: '+b[1],'mute'));draw()}
+
+// --- mouse and keys
+const at=e=>{const r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]};const pts=new Map();let moved=0,pinch=0;
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,at(e));moved=0;pinch=0};
+cv.onpointermove=e=>{const [x,y]=at(e),p=pts.get(e.pointerId);if(!P)return;
+  if(p){const dx=x-p[0],dy=y-p[1];moved+=Math.abs(dx)+Math.abs(dy);pts.set(e.pointerId,[x,y]);if(pts.size==2){const [a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)zoom((a[0]+b[0])/2,(a[1]+b[1])/2,d/pinch);pinch=d}if(moved>4){ox+=dx/pts.size;oy+=dy/pts.size;later(120);draw()}return}
+  hover(x,y,e.shiftKey)};
+function hover(x,y,square){if(tool=='line')return;const ux=(x-ox)/z,uy=(y-oy)/z;snap=tool=='area'?{x:ux,y:uy}:findSnap(ux,uy)||{x:ux,y:uy};if(square&&from){const s=snap;snap=Math.abs(s.x-from.x)>Math.abs(s.y-from.y)?{x:s.x,y:from.y}:{x:from.x,y:s.y}}draw()}
+cv.onpointerup=e=>{const p=pts.has(e.pointerId);pts.delete(e.pointerId);if(!p||moved>4||e.button)return;const [x,y]=at(e);shown=null;lit=-1;
+  if(tool=='line')return pick((x-ox)/z,(y-oy)/z);hover(x,y,e.shiftKey);const s={x:snap.x,y:snap.y};
+  if(!from){from=s;hint()}else if(tool=='area'){const b=[Math.min(s.x,from.x),Math.min(s.y,from.y),Math.max(s.x,from.x),Math.max(s.y,from.y)];if(b[2]-b[0]>3&&b[3]-b[1]>3){const k=areaK;use('measure');setScale(k,b)}}else if(Math.hypot(s.x-from.x,s.y-from.y)>.05){const m={a:from,b:s};mark();mine().m.push(m);keep();from=null;hint();side();tell(m)}draw()};
+cv.onpointercancel=e=>pts.delete(e.pointerId);
+function zoom(x,y,k){const q=Math.min(60,Math.max(.1,z*k));ox=x-(x-ox)*q/z;oy=y-(y-oy)*q/z;z=q;draw();later(160)}
+cv.addEventListener('wheel',e=>{e.preventDefault();const [x,y]=at(e);zoom(x,y,Math.exp(-e.deltaY*.0015));if(!pts.size)hover(x,y,e.shiftKey)},{passive:false});
+$('undo').onclick=undo;$('redo').onclick=redo;
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();
+  if((e.ctrlKey||e.metaKey)&&!e.altKey&&(k=='z'||k=='y')&&!(e.target.tagName=='INPUT'&&e.target.value!==e.target.defaultValue)){e.preventDefault();k=='y'||e.shiftKey?redo():undo();return}
+  if(e.key=='Escape'){if(tool=='area')use('measure');from=null;sel=null;shown=null;$('read').style.display='none';hint();draw()}});
+function buttons(){$('undo').disabled=!from&&!steps(past).length&&!mine().m.length;$('redo').disabled=!steps(next).length}
+function hint(){buttons();$('hint').textContent=tool=='area'?(from?'Click the opposite corner of the area.':'Click one corner of the area this scale is for. Esc to cancel.'):tool=='line'?'Click a line for its length. Click further along it to add pieces, or the same piece again for the whole line.':from?'Click the second point. Hold Shift for straight across or straight up, Esc to cancel.':'Click the first point. Wheel to zoom, drag to move.'}
+function use(t){tool=t;from=snap=sel=null;$('tm').setAttribute('aria-pressed',t=='measure');$('tl').setAttribute('aria-pressed',t=='line');$('read').style.display='none';hint();draw()}
+$('tm').onclick=()=>use('measure');$('tl').onclick=()=>use('line');$('dark').onclick=()=>{dark=!dark;$('dark').setAttribute('aria-pressed',dark);sharp()};
+function whole(){const w=stage.clientWidth,h=stage.clientHeight;z=Math.min(w/P.w,h/P.h)*.97;ox=(w-P.w*z)/2;oy=(h-P.h*z)/2;draw();later(0)}$('fit').onclick=whole;
+function size(){const q=devicePixelRatio||1;cv.width=stage.clientWidth*q;cv.height=stage.clientHeight*q;draw();if(P)later(60)}
+const floats=async b=>{const a=new Int32Array(await (await unzip(b)).arrayBuffer()),f=new Float64Array(a.length);for(let i=0;i<a.length;i++)f[i]=a[i]/100;return index(f)};
+async function open(i){if(i==n)return;n=i;const s=D.sheets[i];$('hint').textContent='Opening '+s.name+'...';from=snap=sel=shown=null;lit=-1;$('read').style.display='none';
+  if(!s.ready){const [svg,lines,wholeLines]=await Promise.all([unzip(s.svg).then(r=>r.text()),floats(s.lines),floats(s.whole)]);s.ready={...s,svg,lines,whole:wholeLines}}
+  if(n!=i)return;P=s.ready;hint();side();whole()}
+$('title').textContent=D.title;D.sheets.forEach((s,i)=>{const b=el('button',s.name);b.onclick=()=>open(i);$('pages').append(b)});
+new ResizeObserver(size).observe(stage);size();open(0);
+window.SHEETS={open,go,hover,pick,get state(){return {n,z,ox,oy,snap,from,P,sel,bufAt}}};
+</script>
+</body>
+</html>

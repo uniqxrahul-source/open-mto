@@ -14,6 +14,7 @@ from collections import defaultdict
 from typing import Any
 
 from engine.catalog import lookup_profile
+from engine.surroundings import build_surroundings
 
 PLACEMENTS_EXAMPLE: dict[str, Any] = {
     "grids": {"numbered": [["1", 0.0], ["2", 8.0], ["3", 16.0]], "lettered": [["A", 0.0], ["B", 12.0], ["C", 24.0]]},
@@ -23,7 +24,33 @@ PLACEMENTS_EXAMPLE: dict[str, Any] = {
         {"type": "Column", "profile": "UC 254x254x89", "from": ["A", 0, "1"], "to": ["A", 6.0, "1"], "frames": "1,3", "source": "S-05"},
         {"type": "Girt", "profile": "Z 200x60x20x2", "from": ["A", 1.5, "1"], "to": ["A", 1.5, "2"], "count": 3, "step": [0, 1.5, 0], "source": "S-07", "approx": True},
     ],
+    "surroundings": {
+        "floor_top": 0.3, "wall_top": 8.5, "wall_thickness": 0.2,
+        "openings": [{"wall": "A", "kind": "door", "from": "1+1.5", "to": "1+6.5", "bottom": 0.3, "top": 4.3}],
+        "slabs": [{"top": 4.0, "thickness": 0.2, "outline": [["A", "1"], ["B", "1"], ["B", "2"], ["A", "2"]]}],
+    },
 }
+
+
+def _placed_surroundings(pl: dict[str, Any], grids: dict[str, Any]) -> dict[str, Any]:
+    """The "surroundings" of a placements file with every grid name turned into metres."""
+    num = {str(n).upper(): float(v) for n, v in grids["numbered"]}
+    let = {str(n).upper(): float(v) for n, v in grids["lettered"]}
+    out = dict(pl.get("surroundings") or {})
+    try:
+        if "openings" in out:
+            out["openings"] = [
+                {**o, "wall": str(o["wall"]).upper(), "bottom": float(o["bottom"]), "top": float(o["top"]), **{k: _coord(o[k], num if str(o["wall"]).upper() in let else let, k) for k in ("from", "to")}}
+                for o in out["openings"]
+            ]
+        if "slabs" in out:
+            out["slabs"] = [{**s, "top": float(s["top"]), "thickness": float(s.get("thickness") or 0.15), "outline": [[_coord(x, let, "outline"), _coord(z, num, "outline")] for x, z in s["outline"]]} for s in out["slabs"]]
+        for k in ("floor_top", "wall_top", "wall_thickness"):
+            if out.get(k) is not None:
+                out[k] = float(out[k])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"placements surroundings: {e}") from None
+    return out
 
 
 def _coord(v: Any, grid: dict[str, float], what: str) -> float:
@@ -136,9 +163,9 @@ def build_view(result: dict[str, Any], records: dict[str, Any], placements: dict
     grids, extra = expand_placements(placements or {}, model.get("grids") or {})
     replaced = {str(t).upper() for t in (placements or {}).get("replace_engine") or []}
     members = [
-        {**m, "profile": rows[m["row"]]["profile"], "by": "engine"}
+        {**{k: v for k, v in m.items() if v is not None}, "profile": m.get("profile") or rows[m["row"]]["profile"], "by": "engine"}
         for m in model.get("members") or []
-        if m["row"] < len(rows) and str(m["type"]).upper() not in replaced
+        if (m["row"] is None or m["row"] < len(rows)) and str(m["type"]).upper() not in replaced
     ]
 
     # one group = member type + section, as in the take-off
@@ -173,6 +200,8 @@ def build_view(result: dict[str, Any], records: dict[str, Any], placements: dict
             r = rows[m["row"]]
             rem = str(r.get("remarks", ""))
             m["status"] = "review" if "agent review" in rem.lower() else ("check" if re.search(r"CHECK|ASSUMED|default", rem, re.I) else "ok")
+            if m.get("beyond"):  # drawn, but more pieces than the take-off has
+                m["status"] = "extra"
             m["kg"] = round(kg_m[m["row"]] * (float(r["length_m"]) if m["by"] == "engine" else length), 1)
 
     missing, over, shown_kg, total_kg = [], [], 0.0, 0.0
@@ -203,6 +232,8 @@ def build_view(result: dict[str, Any], records: dict[str, Any], placements: dict
         "grids": {k: [[str(n), float(v)] for n, v in grids[k]] for k in ("numbered", "lettered")},
         "members": out,
         "shapes": shapes,
+        # floors, walls and roof sheeting: for appearance only, never part of any weight
+        "env": build_surroundings({**(model.get("surroundings") or {}), **_placed_surroundings(placements or {}, grids)}, members + extra, grids, lambda p: shapes[p]["h"]),
         "missing": sorted(missing, key=lambda g: -g["kg"]),
         "over": over,
         "shown_kg": round(shown_kg, 1),

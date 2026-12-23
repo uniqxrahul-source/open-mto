@@ -45,7 +45,10 @@ button:hover{border-color:var(--accent)}
   <div class="mute" id="tons"></div>
   <div class="bar"><i id="fill"></i></div>
   <p class="mute" id="basis"></p>
-  <label for="mode">Colour by</label>
+  <h2>Surroundings</h2>
+  <div id="around" style="display:grid;grid-template-columns:1fr 1fr"></div>
+  <p class="mute" style="margin:4px 0 0">For appearance only. Not in the MTO, no weight.</p>
+  <h2><label for="mode">Steel, colour by</label></h2>
   <select id="mode"><option value="t">Member type</option><option value="st">MTO status</option><option value="ap">Position</option></select>
   <div style="display:flex;gap:6px;margin:8px 0"><button id="all">Tick all</button><button id="none">Untick all</button></div>
   <div id="legend" style="margin-top:8px"></div>
@@ -89,9 +92,12 @@ if(D.over.length){$('over').append(el('h2','More here than in the MTO'),table(D.
 
 const stage=$('stage'),R=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
 stage.prepend(R.domElement);R.setPixelRatio(Math.min(devicePixelRatio,2));
-const scene=new T.Scene();scene.background=new T.Color('#e9eef1');
+const scene=new T.Scene();
+{const c=document.createElement('canvas');c.width=4;c.height=256;const g=c.getContext('2d'),s=g.createLinearGradient(0,0,0,256);s.addColorStop(0,'#c3d9e8');s.addColorStop(.6,'#e9f0f4');s.addColorStop(1,'#eef1ef');g.fillStyle=s;g.fillRect(0,0,4,256);
+  const t=new T.CanvasTexture(c);t.colorSpace=T.SRGBColorSpace;scene.background=t}
+R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;R.shadowMap.autoUpdate=false;
 scene.add(new T.HemisphereLight('#ffffff','#9aa7af',2.2));
-const sun=new T.DirectionalLight('#ffffff',1.6);sun.position.set(-40,80,-30);scene.add(sun);
+const sun=new T.DirectionalLight('#ffffff',1.6);scene.add(sun,sun.target);
 const cam=new T.PerspectiveCamera(38,1,.1,3000);
 const V=a=>new T.Vector3(a[0],a[1],a[2]);
 
@@ -108,7 +114,12 @@ function outline(q){const h=Math.max(q.h,.005),w=Math.max(q.w,.005),H=h/2,W=w/2,
 const groups={};D.members.forEach((m,i)=>{const k=m.p+'|'+(m.k||'');(groups[k]=groups[k]||[]).push(i)});
 const meshes=[],box=new T.Box3(),M=new T.Matrix4(),zero=new T.Matrix4().makeScale(0,0,0);
 for(const p in groups){
-  const [sec,kind]=p.split('|'),q=D.shapes[sec],g=new T.ExtrudeGeometry(outline(q),{depth:1,bevelEnabled:false,curveSegments:4});
+  const [sec,kind]=p.split('|'),q=D.shapes[sec];let g=new T.ExtrudeGeometry(outline(q),{depth:1,bevelEnabled:false,curveSegments:4});
+  if(kind=='tread'){ // plate bent up 50 mm at the back; its top edge is the step level
+    g.dispose();const W=(q.w-.05)/2,t=Math.max(q.h,.004),s=new T.Shape([[-W,-.05],[W,-.05],[W,-.05+t],[-W+t,-.05+t],[-W+t,0],[-W,0]].map(p=>new T.Vector2(...p)));g=new T.ExtrudeGeometry(s,{depth:1,bevelEnabled:false})}
+  if(kind.startsWith('foot')){ // level cut where the stringer stands on the floor
+    const [,share,cut,s]=kind.split(':').map(Number);g.dispose();g=new T.ExtrudeGeometry(outline(q),{depth:1,steps:2,bevelEnabled:false});
+    const v=g.attributes.position;for(let i=0;i<v.count;i++){const z=v.getZ(i)==.5?share:v.getZ(i);v.setZ(i,z);if(z<share)v.setY(i,s*Math.max(s*v.getY(i),-q.h/2+cut*(1-z/share)))}g.computeVertexNormals()}
   if(kind=='haunch'){ // cut from the section: hangs under the rafter, flange down, runs out to nothing
     const v=g.attributes.position;for(let i=0;i<v.count;i++)v.setY(i,-(v.getY(i)+q.h/2)*(1-.96*v.getZ(i)));
     const o=g.attributes.position.array;for(let i=0;i<o.length;i+=9)for(let j=0;j<3;j++){const t=o[i+3+j];o[i+3+j]=o[i+6+j];o[i+6+j]=t}
@@ -116,27 +127,45 @@ for(const p in groups){
   const me=new T.InstancedMesh(g,new T.MeshLambertMaterial({color:'#ffffff'}),groups[p].length);me.ids=groups[p];me.mats=[];
   me.ids.forEach((id,k)=>{const m=D.members[id],a=V(m.a),b=V(m.b),d=b.clone().sub(a),L=Math.max(d.length(),.01);d.divideScalar(L);box.expandByPoint(a).expandByPoint(b);
     const up=m.u?V(m.u):Math.abs(d.y)>.9?new T.Vector3(1,0,0):new T.Vector3(0,1,0);
-    const x=new T.Vector3().crossVectors(up,d).normalize(),y=new T.Vector3().crossVectors(d,x);
+    const x=new T.Vector3().crossVectors(up,d).normalize(),y=/^(plumb|foot)/.test(m.k||'')?up.clone().divideScalar(Math.max(.2,Math.hypot(d.x,d.z))):new T.Vector3().crossVectors(d,x);
     M.makeBasis(x,y,d.multiplyScalar(L)).setPosition(a);me.mats.push(M.clone());me.setMatrixAt(k,M)});
-  me.frustumCulled=false;scene.add(me);meshes.push(me)}
+  me.frustumCulled=false;me.castShadow=me.receiveShadow=true;scene.add(me);meshes.push(me)}
 
 const nums=D.grids.numbered,lets=D.grids.lettered;
 nums.forEach(g=>box.expandByPoint(new T.Vector3(lets.length?lets[0][1]:0,0,g[1])));lets.forEach(g=>box.expandByPoint(new T.Vector3(g[1],0,nums.length?nums[0][1]:0)));
 if(box.isEmpty())box.set(new T.Vector3(0,0,0),new T.Vector3(10,5,10));
 const c0=box.getCenter(new T.Vector3()),size=box.getSize(new T.Vector3()),span=Math.max(size.x,size.y,size.z,5),pad=span*.05;
 const lm=new T.LineBasicMaterial({color:'#93a2ac'});
+// surroundings: ground, floors, walls, doors and windows, roof sheeting. For appearance only
+const E=D.env||{roof:[],floors:[],walls:[]},around={},floorTop=Math.max(0,...E.floors.filter(f=>f.k=='ground').map(f=>f.top)),gridY=floorTop+.02;
+{const put=(k,m,cast)=>{m.receiveShadow=true;m.castShadow=!!cast;(around[k]=around[k]||new T.Group()).add(m)};
+  const mat=(color,opacity)=>new T.MeshLambertMaterial(opacity?{color,transparent:true,opacity,depthWrite:false,side:T.DoubleSide}:{color,side:T.DoubleSide});
+  const flat=(pts,top,t,m,k)=>{const s=new T.Shape(pts.map(p=>new T.Vector2(p[0],-p[1]))),g=new T.ExtrudeGeometry(s,{depth:t,bevelEnabled:false});g.rotateX(-Math.PI/2);g.translate(0,top-t,0);put(k,new T.Mesh(g,m),k=='Upper floor slab')};
+  const far=span*4,c=document.createElement('canvas');c.width=c.height=256;const x=c.getContext('2d'),r=x.createRadialGradient(128,128,20,128,128,128);r.addColorStop(0,'#fff');r.addColorStop(.45,'#fff');r.addColorStop(1,'#000');x.fillStyle=r;x.fillRect(0,0,256,256);
+  const gm=new T.MeshLambertMaterial({color:'#b9c4b1',alphaMap:new T.CanvasTexture(c),transparent:true,depthWrite:false}),gp=new T.Mesh(new T.PlaneGeometry(far,far),gm);gp.rotation.x=-Math.PI/2;gp.position.set(c0.x,-.02,c0.z);gp.renderOrder=-2;put('Ground',gp);
+  const conc=mat('#d3d3cd'),slab=mat('#c2c4c2'),wall=mat('#e6dcc8',.24),glass=mat('#6fb3d9',.5),door=mat('#8796a3',.7);
+  E.floors.forEach(f=>flat(f.p,f.top,f.t,f.k=='slab'?slab:conc,f.k=='slab'?'Upper floor slab':'Ground floor'));
+  E.walls.forEach(w=>{const L=Math.hypot(w.b[0]-w.a[0],w.b[1]-w.a[1]),turn=-Math.atan2(w.b[1]-w.a[1],w.b[0]-w.a[0]);
+    const box=(s0,y0,s1,y1)=>[[s0,y0],[s1,y0],[s1,y1],[s0,y1]].map(p=>new T.Vector2(...p)),stand=(g,m,k,d)=>{const e=new T.Mesh(g,m);e.position.set(w.a[0],0,w.a[1]);e.rotation.y=turn;g.translate(0,0,d);put(k,e)};
+    const s=new T.Shape(box(0,0,L,w.h));w.holes.forEach(h=>s.holes.push(new T.Path(box(h[0],Math.max(h[1],.001),h[2],h[3]))));
+    stand(new T.ExtrudeGeometry(s,{depth:w.t,bevelEnabled:false}),wall,'Walls',-w.t/2);
+    w.holes.forEach(h=>stand(new T.ExtrudeGeometry(new T.Shape(box(...h)),{depth:.05,bevelEnabled:false}),h[4]=='door'?door:glass,'Doors and windows',-.025))});
+  if(E.roof.length){const v=[];E.roof.forEach(q=>[0,1,2,0,2,3].forEach(i=>v.push(...q[i])));const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.computeVertexNormals();put('Roof sheeting',new T.Mesh(g,mat('#8fa9b8',.18)))}
+  const reach=Math.hypot(size.x,size.z)/2+5,sc=sun.shadow.camera;sun.target.position.copy(c0);sun.position.copy(c0).add(new T.Vector3(-.45,1,-.35).normalize().multiplyScalar(reach*2));sun.castShadow=true;
+  sc.left=sc.bottom=-reach;sc.right=sc.top=reach;sc.near=1;sc.far=reach*4;sun.shadow.mapSize.set(4096,4096);sun.shadow.bias=-.0004;sun.shadow.normalBias=.03;sun.shadow.radius=2;
+  Object.keys(around).forEach(k=>{scene.add(around[k]);const r=el('label',null,'row'),i=el('input');i.type='checkbox';i.checked=true;i.onchange=()=>{around[k].visible=i.checked;R.shadowMap.needsUpdate=true;draw()};r.append(i,k);$('around').append(r)})}
 function gline(a,b){scene.add(new T.Line(new T.BufferGeometry().setFromPoints([a,b]),lm))}
 function tag(txt,pos){const c=document.createElement('canvas');c.width=c.height=96;const g=c.getContext('2d');g.fillStyle='#fff';g.strokeStyle='#5d6b77';g.lineWidth=5;g.beginPath();g.arc(48,48,42,0,7);g.fill();g.stroke();g.fillStyle='#1d2730';g.font='600 44px Segoe UI,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(txt,48,51);
   const s=new T.Sprite(new T.SpriteMaterial({map:new T.CanvasTexture(c),depthTest:true}));s.position.copy(pos);s.scale.setScalar(span*.024);scene.add(s)}
-nums.forEach(([n,z])=>{gline(new T.Vector3(box.min.x-pad,0,z),new T.Vector3(box.max.x+pad*.3,0,z));tag(n,new T.Vector3(box.min.x-pad*1.5,0,z))});
-lets.forEach(([n,x])=>{gline(new T.Vector3(x,0,box.min.z-pad),new T.Vector3(x,0,box.max.z+pad*.3));tag(n,new T.Vector3(x,0,box.min.z-pad*1.5))});
+nums.forEach(([n,z])=>{gline(new T.Vector3(box.min.x-pad,gridY,z),new T.Vector3(box.max.x+pad*.3,gridY,z));tag(n,new T.Vector3(box.min.x-pad*1.5,gridY,z))});
+lets.forEach(([n,x])=>{gline(new T.Vector3(x,gridY,box.min.z-pad),new T.Vector3(x,gridY,box.max.z+pad*.3));tag(n,new T.Vector3(x,gridY,box.min.z-pad*1.5))});
 
 let sel=-1;const C=new T.Color();
 function paint(){const q=$('find').value.toUpperCase().replace(/\s+/g,''),k=MODES[mode];let hits=0;
   meshes.forEach(me=>{me.ids.forEach((id,i)=>{const m=D.members[id],hit=!q||m.p.toUpperCase().replace(/\s+/g,'').includes(q);hits+=hit;
     me.setMatrixAt(i,hidden.has(k.key(m))?zero:me.mats[i]);
     C.set(id==sel?'#ffd400':hit?k.col(k.key(m)):'#cfd8dd');me.setColorAt(i,C)});me.instanceMatrix.needsUpdate=true;me.instanceColor.needsUpdate=true});
-  $('found').hidden=!q;$('found').firstChild.textContent=hits+' members match, the others are grey.';draw()}
+  $('found').hidden=!q;$('found').firstChild.textContent=hits+' members match, the others are grey.';R.shadowMap.needsUpdate=true;draw()}
 function legend(){const k=MODES[mode],n={};D.members.forEach(m=>{const x=k.key(m);n[x]=(n[x]||0)+1});const L=$('legend');L.replaceChildren();
   Object.keys(n).forEach(x=>{const r=el('label',null,'row'),i=el('input');i.type='checkbox';i.checked=!hidden.has(x);i.onchange=()=>{i.checked?hidden.delete(x):hidden.add(x);paint()};
     const s=el('span',null,'sw');s.style.background=k.col(x);r.append(i,s,el('span',k.name(x)),el('span',n[x]));L.append(r)})}

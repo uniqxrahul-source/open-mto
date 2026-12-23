@@ -8,6 +8,7 @@ Made for people and for AI coding agents (Claude Code, Antigravity, Cursor, ...)
   python mto.py takeoff  drawings/ --out mto.xlsx  the take-off (engine), optional --analysis review.json
   python mto.py compare  mto.json reference.xlsx   compare a result with a finished MTO (per profile)
   python mto.py view3d   mto.json --out model.html  3D checking model (one offline HTML file)
+  python mto.py view2d   drawing.pdf --out sheets.html  2D sheets with auto scale and snap measuring (one offline HTML file)
   python mto.py schema                             the JSON format of an agent review file
 
 No AI and no internet are needed for any command. See SKILL.md / AGENTS.md for the agent workflow.
@@ -407,6 +408,35 @@ def cmd_view3d(a: argparse.Namespace) -> None:
         print(f"CHECK: {m['type']} {m['profile']}: {m['n']} in 3D, {m['of']} in the MTO")
 
 
+def cmd_view2d(a: argparse.Namespace) -> None:
+    from engine.catalog import load_catalog
+    from engine.sheet_scale import PT_MM
+    from engine.view2d import build_sheets, confirmed_at, scale_at, write_html
+
+    if not a.pdf.lower().endswith(".pdf"):
+        sys.exit("view2d reads PDF drawings for now. Print the DXF / DWG layouts to PDF first.")
+    with open(a.pdf, "rb") as f:
+        data = f.read()
+    measured = None
+    if a.measured:
+        with open(a.measured, "rb") as f:
+            measured = f.read()
+    result = json.load(open(a.mto, encoding="utf-8")) if a.mto else None
+    sheets = build_sheets(os.path.basename(a.pdf), data, load_catalog().records, result, measured)
+    write_html(sheets, a.out, os.path.splitext(os.path.basename(a.pdf))[0])
+    print(f"2D sheets: {a.out}  (open it in a browser; no internet needed)")
+    for s in sheets:
+        main_scale = next((q for q in s["scales"] if q["box"] is None), None)
+        boxes = [q for q in s["scales"] if q["box"]]
+        line = f"1:{main_scale['k'] / PT_MM:.1f} from {main_scale['dims']} dimensions (spread {main_scale['spread']}%)" if main_scale else "no scale for the whole sheet - set it by hand"
+        print(f"  {s['name']}: {line}" + (f"; {len(boxes)} detail box(es) with their own scale" if boxes else "") + (f"; written on sheet {', '.join(s['written'])}" if s["written"] else ""))
+        for m in s["theirs"]:
+            k = scale_at(s["scales"], *m["a"])
+            if k:
+                here = k * ((m["a"][0] - m["b"][0]) ** 2 + (m["a"][1] - m["b"][1]) ** 2) ** 0.5 / 1000.0
+                print(f"      measured in PDF {m['m']:.2f} m, here {here:.3f} m, difference {(here - m['m']) * 1000:+.0f} mm" + ("" if confirmed_at(s["scales"], s["w"], s["h"], m["a"], m["b"]) else "  (scale NOT confirmed there)"))
+
+
 def cmd_schema(_a: argparse.Namespace) -> None:
     from engine.review import REVIEW_SCHEMA
 
@@ -439,6 +469,12 @@ def main() -> None:
     s.add_argument("reference")
     s.add_argument("--top", type=int, default=20)
     s.set_defaults(fn=cmd_compare)
+    s = sub.add_parser("view2d", help="2D sheets with auto scale and snap measuring (HTML) from a PDF")
+    s.add_argument("pdf")
+    s.add_argument("--mto", help="mto.json of the take-off, to compare a clicked line with its rows")
+    s.add_argument("--measured", help="the same PDF with distances measured in a PDF reader, to compare them")
+    s.add_argument("--out", default="sheets.html")
+    s.set_defaults(fn=cmd_view2d)
     s = sub.add_parser("view3d", help="3D checking model (HTML) from a take-off result")
     s.add_argument("result", nargs="?", help="mto.json written by takeoff")
     s.add_argument("--placements", help="JSON with members the agent placed (see --example)")

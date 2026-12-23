@@ -22,6 +22,7 @@ from typing import Any
 from engine.catalog import lookup_profile
 from engine.grid_geometry import detect_grids
 from engine.positions_details import PER_COLUMN, callout_joints, drawn_struts, find_joints, joint_plates, place_stair, stair_flights, step_chains
+from engine.surroundings import read_surroundings, slab_thickness
 
 Point = tuple[float, float, float]
 
@@ -136,21 +137,33 @@ def _grid_rows(ctx: dict[str, Any], labels: dict[str, float], coord: int, min_la
 def _levels(ctx: dict[str, Any]) -> list[float]:
     """Heights of the +/-0.00 line of every view on an elevation sheet (drawing metres), from the
     written levels. One view gives several agreeing figures; a single stray figure is not used. A level
-    note repeated along the sheet may stand beside its line, so different levels that agree count first."""
+    note repeated along the sheet may stand beside its line, so different levels that agree count first.
+    The text stands above the line it belongs to: where three or more different levels point at lines that
+    give one and the same 0.00, those lines are used instead of the text."""
     u = ctx["unit_to_m"]
     zero = []
-    for _, y, t in ctx["texts"]:
+    flat = [(min(s[0], s[2]) * u, max(s[0], s[2]) * u, s[1] * u) for s in ctx.get("struct_segs", []) if abs(s[1] - s[3]) * u < 0.01]
+    lines: list[tuple[float, str]] = []  # 0.00 according to each level line near a note, and the level it says
+    for x, y, t in ctx["texts"]:
         if len(t) > 60:
             continue
         for m in re.finditer(r"\(?\s*\+\s*(\d{1,2}\.\d{1,3})\s*M?\b", t.upper()):
-            zero.append((y * u - float(m.group(1)), m.group(1)))
+            v = float(m.group(1))
+            zero.append((y * u - v, m.group(1)))
+            lines += [(ly - v, m.group(1)) for x0, x1, ly in flat if x0 - 3.0 <= x * u <= x1 + 3.0 and -1.2 <= ly - y * u <= 0.1]
     out: list[float] = []
     zero.sort()
     while zero:
         grp = [z for z in zero if z[0] - zero[0][0] <= 0.5]
         if len(grp) >= 2:
             agree = max(([q for q in grp if abs(q[0] - z[0]) <= 0.05] for z in grp), key=lambda k: (len({q[1] for q in k}), len(k)))
-            out.append(statistics.median(q[0] for q in (agree if len({q[1] for q in agree}) >= 2 else grp)))
+            z0 = statistics.median(q[0] for q in (agree if len({q[1] for q in agree}) >= 2 else grp))
+            near = [q for q in lines if -1.2 <= q[0] - z0 <= 0.1]
+            votes = sorted(((len({q[1] for q in near if abs(q[0] - c) <= 0.015}), c) for c in {round(q[0], 3) for q in near}), reverse=True)
+            best = [c for n, c in votes if n == votes[0][0]]
+            if votes and votes[0][0] >= 3 and max(best) - min(best) <= 0.05:
+                z0 = statistics.median(best)
+            out.append(z0)
         zero = zero[len(grp):]
     return out
 
@@ -358,7 +371,7 @@ def locate_members(
     depth = [_depth(r["profile"], records) for r in rows]
 
     def add(i: int, r: dict[str, Any], on: str, a: Point, b: Point, approx: bool = False, **shape: Any) -> None:
-        members.append({**shape, "row": i, "type": r["member_mark"], "on": on, "h": depth[i], "a": a, "b": b, "approx": approx, "source": r["drawing_ref"]})
+        members.append({**shape, "row": i, "type": r["member_mark"], "on": on, "h": depth[i] if i is not None else 0.0, "a": a, "b": b, "approx": approx, "source": r["drawing_ref"]})
 
     # --- plan sheets: drawing point -> (x, z)
     plans: dict[str, Any] = {}
@@ -491,14 +504,15 @@ def locate_members(
             w["approx"] = w["approx"] or abs(y - w["a"][1]) > 0.05
             w["a"], w["b"] = (w["a"][0], y, w["a"][2]), (w["b"][0], y, w["b"][2])
 
-    # --- floor beams at the written floor level
+    # --- floor beams under the slab: the written floor level is the top of the slab
+    under_slab = slab_thickness(ctxs) or 0.0
     for i, r, at in raw:
         if not at or at["on"] != "floor" or floor_y is None:
             continue
         xz = plan_xz(at["sheet"])
         for s in at["segs"] if xz else []:
             (x0, z0), (x1, z1) = xz(s[:2]), xz(s[2:])
-            y = floor_y - depth[i] / 2.0  # top of steel at the written level
+            y = floor_y - under_slab - depth[i] / 2.0
             add(i, r, "floor", (x0, y, z0), (x1, y, z1))
 
     # --- purlins and bracing at the height of the roof
@@ -562,12 +576,15 @@ def locate_members(
 
     _place_details(raw, ctxs, grid, records, members, depth, roof, plan_xz, floor_y, add)
 
-    # never show more pieces than the take-off counted
+    # never show more pieces than the take-off counted; a stair is shown whole and what is not counted says so
     seen: dict[int, int] = defaultdict(int)
     kept = []
     for m in members:
-        seen[m["row"]] += 1
-        if seen[m["row"]] <= int(rows[m["row"]]["qty"]):
+        if m["row"] is not None:
+            seen[m["row"]] += 1
+            if m["on"] == "stair" and seen[m["row"]] > int(rows[m["row"]]["qty"]):
+                m["beyond"] = True
+        if m["row"] is None or m.get("beyond") or seen[m["row"]] <= int(rows[m["row"]]["qty"]):
             for k in ("on", "h", "frame", "wall", "flush"):
                 m.pop(k, None)
             if "u" in m:
@@ -576,6 +593,7 @@ def locate_members(
     return {
         "grids": {"numbered": [[k, v] for k, v in grid["num"].items()], "lettered": [[k, v] for k, v in grid["let"].items()]},
         "members": kept,
+        "surroundings": read_surroundings(ctxs, grid, plan_xz, floor_y, _levels, _grid_rows, _title_grids),
     }
 
 
@@ -639,10 +657,10 @@ def _place_details(raw, ctxs, grid, records, members, depth, roof, plan_xz, floo
                 add(i, r, "joint", (e[0] + 0.01, y, e[2]), (e[0] + 0.01, y + float(r["length_m"]), e[2]), True, u=(1.0, 0.0, 0.0))
 
     if kinds["stair"] and floor_y is not None:
-        _place_stairs(kinds["stair"], ctxs, depth, plan_xz, floor_y, add)
+        _place_stairs(kinds["stair"], ctxs, grid, depth, plan_xz, floor_y, add, members, raw)
 
 
-def _place_stairs(rows, ctxs, depth, plan_xz, floor_y, add) -> None:
+def _place_stairs(rows, ctxs, grid, depth, plan_xz, floor_y, add, members, raw) -> None:
     """Stairs stand where a floor plan shows their numbered steps; heights rise evenly from the ground
     floor level to the floor."""
     ground = [
@@ -665,8 +683,44 @@ def _place_stairs(rows, ctxs, depth, plan_xz, floor_y, add) -> None:
             lines = [(*xz(s[:2]), *xz(s[2:4])) for s in c.get("struct_segs", []) if math.dist(s[:2], s[2:4]) * c["unit_to_m"] <= 2.6]
             best = [(ch, lines) for ch in chains]
     total = max((ch[-1][0] for ch, _ in best), default=0)
+    # handrail height: the posts drawn on the stair sheet
+    tall = [math.dist(s[:2], s[2:4]) * c["unit_to_m"] for c in ctxs if c["role"] == "STAIRCASE" for s in c.get("struct_segs", []) if abs(s[0] - s[2]) * c["unit_to_m"] < 0.01]
+    tall = [v for v in tall if 0.95 <= v <= 1.3]
+    rail = round(statistics.median(tall), 2) if len(tall) >= 3 else 1.1
+    posts: list[dict[str, Any]] = []
     for ch, lines in best:
         want = [(i, r["member_mark"], depth[i], float(r["length_m"]), int(r["qty"]) // max(1, at["units"])) for i, r, at in rows]
         want.sort(key=lambda w: (w[1], -w[2]))
-        for i, a, b, u in place_stair(stair_flights(ch, lines), total, g0, floor_y, want):
-            add(i, next(r for k, r, _ in rows if k == i), "stair", a, b, True, u=u)
+        flights = stair_flights(ch, lines)
+        if not flights:
+            continue
+        # the label of the top step(s) can be missing or hidden on one of the stairs
+        top = flights[-1]
+        while total - 2 <= top["steps"][-1] < total:
+            top["steps"].append(top["steps"][-1] + 1)
+            top["at"].append(top["at"][-1] + top["sgn"] * top["going"])
+        walls = tuple([min(g.values()), max(g.values())] if g else [] for g in (grid["let"], grid["num"]))
+        by_row = {k: r for k, r, _ in rows}
+        for p in place_stair(flights, total, g0, floor_y, want, walls, rail):
+            i, post = p.pop("row"), p.pop("post", False)
+            r = by_row.get(i) or {"member_mark": p.pop("type"), "drawing_ref": rows[0][1]["drawing_ref"]}
+            add(i, r, "stair", p.pop("a"), p.pop("b"), True, **p)
+            if post:
+                posts.append(members[-1])
+
+    # base plates under the posts: the plate mark written nearest to the post on the anchor bolt plan
+    marks = [
+        (t.strip().upper(), *plan_xz(c["layout"])((x, y)))
+        for c in ctxs if c["role"] == "ANCHOR_PLAN" and plan_xz(c["layout"])
+        for x, y, t in c["texts"] if re.fullmatch(r"[A-Z]", t.strip().upper())
+    ]
+    plates = {m.group(1): (i, r) for i, r, _ in raw if r["member_mark"] == "Base Plate" for m in [re.search(r"Detail '([A-Z])'", r.get("remarks", ""))] if m}
+    placed = {m["row"] for m in members}
+    for m in posts:
+        x, y, z = m["a"]
+        near = min((q for q in marks if q[0] in plates and plates[q[0]][0] not in placed), key=lambda q: math.dist(q[1:], (x, z)), default=None)
+        if near and math.dist(near[1:], (x, z)) <= 1.6:
+            i, r = plates[near[0]]
+            half, u = float(r["length_m"]) / 2.0, m["u"]
+            d = (u[2], 0.0, -u[0])  # the long side of the plate follows the depth of the post
+            add(i, r, "stair", (x - d[0] * half, y + 0.006, z - d[2] * half), (x + d[0] * half, y + 0.006, z + d[2] * half), True, u=(0.0, 1.0, 0.0))

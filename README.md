@@ -73,8 +73,25 @@ browser. Turn it, hide member types, search a section, or click a member to see 
   the frames from the sheets.
 - Struts, haunches, joint plates and stairs are hung on the main steel where the drawing has a label, a
   detail callout or a step number for them. Their exact spot follows a rule, so they are marked approximate.
+- Stairs are drawn complete (stringers, treads, landings, handrail). Parts the MTO has no row for are marked
+  as extra, so you can see what may be missing in the take-off.
+- Ground, floors, walls, doors, windows and roof sheeting can be switched on and off. They are **for appearance
+  only**: drawn from the levels and notes on the sheets, never in the MTO, never with a weight.
 - It is for checking the take-off by eye, not for fabrication: sections and joints are simplified, bolts and
   welds are not shown.
+
+## 2D measuring view (optional, PDF)
+Ask your agent: *"Make the 2D view of this drawing."* You get one offline HTML file with every sheet.
+
+- **Automatic scale:** worked out from the dimensions written on the sheet, and it tells you how many of them
+  agree. The scale in the title block is only compared, because a PDF is often printed at another size.
+- **Measure** between two points with snap to ends, crossings and middles, or **pick a line** to see its drawn
+  length and the MTO rows of that sheet with about the same length.
+- **Is the scale right?** Measure a written dimension and type its value: you get right, not sure or wrong, and
+  the correct ratio. You can set ratio, units and precision yourself, for the sheet or only for one area.
+- Where no written dimension confirms the scale it says **"Not confirmed here"**. Details often have their own
+  scale, and a sheet without dimensions gets no automatic scale: check one length you know first.
+- Undo and redo with Ctrl+Z / Ctrl+Y. The drawing file and the MTO are never changed.
 
 ## The command-line tool on its own
 ```
@@ -83,6 +100,7 @@ python mto.py render   drawings/ --out review/   # images (light / full) and DXF
 python mto.py takeoff  drawings/ --out mto.xlsx  # engine take-off (+ mto.json)
 python mto.py compare  mto.json finished_mto.xlsx
 python mto.py view3d   mto.json --out model.html # 3D checking view (offline HTML)
+python mto.py view2d   drawing.pdf --mto mto.json --out sheets.html # 2D measuring view (offline HTML)
 python mto.py schema                             # review.json format
 ```
 
