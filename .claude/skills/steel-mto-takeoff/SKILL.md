@@ -54,6 +54,17 @@ Whenever you need a decision, ask it as a **multiple-choice question**, not as o
      explain", "Assume UB 457x152x52 like the frame beside it, about 1.2 t (Recommended)", "Leave it out and list it".
   3. Use the answer. Mark an assumed row ASSUMED with the reason, and an explained row with "per user".
   Categories B to F are asked before the final Excel.
+- **Errors in the drawings themselves: note them, never correct them silently.** The user often cannot get the
+  drawings changed, so every error becomes a question with your assumption. Check each set for:
+  - a mark on a plan, section or detail that is not in the schedule, or a mark in the schedule that no plan shows
+  - one mark with two sizes on different sheets (use each sheet's own schedule and say so)
+  - written dimensions that do not add up, do not match the levels or cannot be true (a few mm is rounding: no question)
+  - a detail and its section that differ in bolts, plates or welds
+  - a member type without its own base plate or connection detail; no steel or bolt grade
+  - a height, level or scale that is written nowhere; a sheet that is missing from the set
+  Look at the sheet before you call it an error. Something your tool could not read is not a drawing error: say
+  "I could not read this" instead. Keep the list in one table: number, category, sheet, what the drawing shows,
+  question, assumption, effect on the steel, the user's answer. Give it to the user together with the MTO.
 - If the user does not answer, take your recommended assumption, mark it ASSUMED and say so in the report.
 
 ## Workflow
