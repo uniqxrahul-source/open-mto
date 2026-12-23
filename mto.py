@@ -433,7 +433,7 @@ def cmd_view2d(a: argparse.Namespace) -> None:
     for s in sheets:
         main_scale = next((q for q in s["scales"] if q["box"] is None), None)
         boxes = [q for q in s["scales"] if q["box"]]
-        line = f"1:{main_scale['k'] / PT_MM:.1f} from {main_scale['dims']} dimensions (spread {main_scale['spread']}%)" if main_scale else "no scale for the whole sheet - set it by hand"
+        line = f"1:{main_scale['k'] / PT_MM:.1f} from {main_scale['dims']} dimensions (spread {main_scale['spread']}%)" if main_scale else "no scale for the whole sheet - " + (f"{len(s['dims'])} written dimension(s) read: measure one in the view to set it" if s["dims"] else "no dimension read: set the ratio in the view")
         print(f"  {s['name']}: {line}" + (f"; {len(boxes)} detail box(es) with their own scale" if boxes else "") + (f"; written on sheet {', '.join(s['written'])}" if s["written"] else ""))
         for m in s["theirs"]:
             k = scale_at(s["scales"], *m["a"])

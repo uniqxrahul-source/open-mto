@@ -95,6 +95,7 @@ function draw(){if(!P)return;const q=devicePixelRatio||1;g.setTransform(q,0,0,q,
   if(bufAt&&bufAt.page===P){const k=z/bufAt.z;g.drawImage(buf,ox-bufAt.ox*k,oy-bufAt.oy*k,buf.width/q*k,buf.height/q*k)}
   P.scales.filter(s=>s.box).concat(mine().s.filter(s=>s.box)).forEach(s=>{g.strokeStyle='#2f8f4e';g.lineWidth=1.5;g.setLineDash([6,4]);g.strokeRect(sx(s.box[0]),sy(s.box[1]),(s.box[2]-s.box[0])*z,(s.box[3]-s.box[1])*z);g.setLineDash([])});
   mine().m.forEach((m,i)=>{const l=len(m.a,m.b);arrow(m.a,m.b,lit==i?'#e07b1a':'#c2243d',l?M(l.mm)+(l.far?' ?':''):'no scale',lit==i?3:2)});
+  if(want){g.strokeStyle='#e07b1a';g.lineWidth=3;g.beginPath();g.arc(sx(want[0]),sy(want[1]),Math.max(16,12*z),0,7);g.stroke()}
   if(shown)arrow(shown.a,shown.b,'#6a3fb5',shown.t,3);
   if(sel){g.lineCap='round';g.strokeStyle='#ffb30066';g.lineWidth=10;g.beginPath();g.moveTo(sx(sel.w[0].x),sy(sel.w[0].y));g.lineTo(sx(sel.w[1].x),sy(sel.w[1].y));g.stroke();const p=sel.all?sel.w:sel.p;g.strokeStyle='#e0470a';g.lineWidth=4;g.beginPath();g.moveTo(sx(p[0].x),sy(p[0].y));g.lineTo(sx(p[1].x),sy(p[1].y));g.stroke();g.lineCap='butt'}
   if(from&&snap&&tool=='area'){g.strokeStyle='#2f8f4e';g.lineWidth=2;g.setLineDash([6,4]);g.strokeRect(sx(from.x),sy(from.y),(snap.x-from.x)*z,(snap.y-from.y)*z);g.setLineDash([])}
@@ -108,11 +109,11 @@ function table(head,rows,click){const t=el('table'),h=el('tr');head.forEach((x,i
 const diff=(a,b)=>{const d=(a-b)*1000;return {t:(d>0?'+':'')+d.toFixed(0)+' mm',c:Math.abs(d)<=Math.max(15,b*4)?'good':'off'}};
 function side(){buttons();document.querySelectorAll('#pages button').forEach((b,i)=>b.setAttribute('aria-pressed',i==n));
   const S=$('scale'),main=mine().s.find(s=>!s.box)||P.scales.find(s=>!s.box),boxes=[...mine().s,...P.scales].filter(s=>s.box);S.replaceChildren();S.className=main||boxes.length?'':'bad';
-  if(main)S.append(el('b',R(main.k)),el('p',main.hand?'Set by you.':`Checked: ${main.dims} written dimensions agree within ${Math.max(.01,main.spread).toFixed(2)}%.`));
-  else S.append(el('b',boxes.length?'Each detail has its own scale':'Scale not sure'),el('p',boxes.length?'Outside the green boxes there is no scale yet. Measure a known length and check it.':'Measure a length you know, then type what it should be.'));
+  if(main)S.append(el('b',R(main.k)),el('p',main.hand?'Set by you. '+OWN:`Checked: ${main.dims} written dimensions agree within ${Math.max(.01,main.spread).toFixed(2)}%.`));
+  else noScale(S,boxes.length);
   if(boxes.length)S.append(el('p','Detail boxes (green): '+boxes.map(s=>R(s.k)).join(', ')+'.','mute'));
   if(P.written.length)S.append(el('p','Written on the sheet: '+P.written.join(', ')+(main&&!main.hand&&!P.written.some(w=>Math.abs(+w.slice(2)*D.ptmm/main.k-1)<.01)?'. Not used: the dimensions say otherwise.':'.'),'mute'));
-  S.append(ratioForm(main));
+  if(!main)S.append(el('p','Or type the ratio yourself:','mute'));S.append(ratioForm(main));
   if(mine().s.length){const b=el('button','Back to the automatic scale');b.onclick=()=>{mark();mine().s=[];keep();side();draw()};S.append(b)}
   const L=$('mine');L.replaceChildren();const ms=mine().m;
   if(!ms.length)L.append(el('p','Nothing yet. Click two points on the sheet.','mute'));
@@ -120,6 +121,14 @@ function side(){buttons();document.querySelectorAll('#pages button').forEach((b,
     const u=el('button','Clear all'),c=el('button','Copy');u.onclick=()=>{mark();mine().m=[];changed()};c.onclick=()=>navigator.clipboard.writeText(ms.map((m,i)=>{const l=len(m.a,m.b);return P.name+'\t'+(i+1)+'\t'+(l?num(l.mm)+'\t'+fmt().u:'')}).join('\n')).then(()=>{c.textContent='Copied'});const d=el('p');d.append(u,' ',c);L.append(d)}
   const T=$('theirs');T.replaceChildren();if(P.theirs.length){T.append(el('h2','Measured in the PDF, checked with this scale'),table(['No.','PDF','Here','Difference'],P.theirs.map((m,i)=>{const l=len(p2(m.a),p2(m.b));return [String(i+1),m.m.toFixed(2)+' m',l?M(l.mm):'-',l?diff(l.mm/1000,m.m):'-']}),i=>{const m=P.theirs[i];shown={a:p2(m.a),b:p2(m.b),t:m.m.toFixed(2)+' m'};go(shown)}))}
   const Q=$('rows');Q.replaceChildren();if(P.rows.length)Q.append(el('h2','MTO rows from this sheet'),table(['Member','Pieces','Length'],P.rows.map(r=>[r.t+', '+r.p,String(r.q),(+r.l).toFixed(3)])))}
+// a page without a scale: the user picks a written dimension and measures it, or takes the ratio of the title block
+function noScale(S,some){const all=P.dims||[];S.append(el('b',some?'Only the green boxes have a scale':'This page needs your scale'));
+  if(all.length){S.append(el('p','1. Click a dimension written on this page (a long one is best).'));const q=el('p'),put=k=>{q.replaceChildren();all.slice(0,k).forEach(d=>{const b=el('button',String(d[2]));b.type='button';b.setAttribute('aria-pressed',want===d);b.onclick=()=>{want=d;use('measure');side();const r=90;go({a:{x:d[0]-r,y:d[1]},b:{x:d[0]+r,y:d[1]}})};q.append(b,' ')});if(k<all.length){const m=el('button','More');m.type='button';m.onclick=()=>put(all.length);q.append(m)}};
+    put(want&&all.indexOf(want)>7?all.length:8);S.append(q,el('p','2. Click both ends of its dimension line. 3. Press "Check", then "Use for the sheet".'),el('p','Read the number on the sheet too: a figure can be a level or a part number.','mute'))}
+  else S.append(el('p','No written dimension could be read here. If you see one, measure it and type its value.'));
+  if(P.written.length){const q=el('p');q.append('No usable dimension? Take the written scale: ');P.written.forEach(w=>{const b=el('button',w);b.type='button';b.onclick=()=>setScale(+w.slice(2)*D.ptmm);q.append(b,' ')});S.append(q,el('p','A PDF is often printed at another size, so check one length you know after that.','mute'))}}
+let want=null;
+const handSheet=s=>s.hand&&!s.box,OWN='Details can have their own scale: check one written length there, then use "Only for an area".';
 const FAR='Not confirmed here: no written dimension around this place has the scale of the sheet, and views can have their own scale. Check one length you know first.';
 function pickOne(opts,v,label){const s=el('select');s.setAttribute('aria-label',label);Object.keys(opts).forEach(k=>{const o=el('option',k);o.value=k;s.append(o)});s.value=v;return s}
 function ratioForm(main){const f=el('form'),n1=el('input'),n2=el('input'),u1=pickOne(PAPER,'mm','Unit on paper'),u2=pickOne(REAL,fmt().u,'Real unit'),d=pickOne(Object.fromEntries(DIGITS.map(i=>[(10**-i).toFixed(i),1])),(10**-fmt().d).toFixed(fmt().d),'Precision');f.id='ratio';
@@ -128,7 +137,7 @@ function ratioForm(main){const f=el('form'),n1=el('input'),n2=el('input'),u1=pic
   const row=(...x)=>{const l=el('label');l.append(...x);return l},ok=el('button','OK'),area=el('button','For an area');area.type='button';
   const k=()=>+n1.value>0&&+n2.value>0?+n2.value*REAL[u2.value]/(+n1.value*PAPER[u1.value])*D.ptmm:0,show=()=>{saved.fmt={u:u2.value,d:DIGITS.find(i=>(10**-i).toFixed(i)==d.value)};keep()};
   f.append(row(n1,u1,'=',n2,u2),row('Precision',d,ok,area));f.onsubmit=e=>{e.preventDefault();show();if(typed&&k())setScale(k());else{side();draw()}};area.onclick=()=>{show();if(k())askArea(k())};return f}
-function setScale(k,box=null){mark();if(!box)mine().s=mine().s.filter(q=>q.box);else mine().s=mine().s.filter(q=>String(q.box)!=String(box));mine().s.push({box,k,hand:1});keep();side();draw()}
+function setScale(k,box=null){mark();want=null;if(!box)mine().s=mine().s.filter(q=>q.box);else mine().s=mine().s.filter(q=>String(q.box)!=String(box));mine().s.push({box,k,hand:1});keep();side();draw()}
 let areaK=0;function askArea(k){use('area');areaK=k;hint()}
 const p2=a=>({x:a[0],y:a[1]});
 function go(m){const w=stage.clientWidth,h=stage.clientHeight,d=Math.hypot(m.a.x-m.b.x,m.a.y-m.b.y);z=Math.min(12,.45*Math.min(w,h)/Math.max(d,5));ox=w/2-(m.a.x+m.b.x)/2*z;oy=h/2-(m.a.y+m.b.y)/2*z;draw();later(60)}
@@ -136,7 +145,8 @@ function card(){const r=$('read');r.replaceChildren();r.style.display='block';re
 function tell(m){const r=card(),l=len(m.a,m.b),pt=Math.hypot(m.a.x-m.b.x,m.a.y-m.b.y);r.append(el('b',l?M(l.mm):'No scale here','big'));
   if(l)r.append(el('p',`${Math.round(l.mm)} mm, scale ${R(l.s.k)}${l.s.hand?' set by you':''}`,'mute'));if(l&&l.two)r.append(el('p','The two ends are in areas with different scales.','off'));
   if(l&&l.far)r.append(el('p',FAR,'off'));
-  r.append(el('p','Is the scale right? Type the length written on the drawing:','mute'));const f=el('form'),i=el('input'),b=el('button','Check'),out=el('div');i.type='number';i.min=0;i.step='any';i.placeholder='mm';i.setAttribute('aria-label','Written length in mm');f.append(i,'mm',b);
+  if(l&&handSheet(l.s))r.append(el('p',OWN,'off'));
+  r.append(el('p','Is the scale right? Type the length written on the drawing:','mute'));const f=el('form'),i=el('input'),b=el('button','Check'),out=el('div');i.type='number';i.min=0;i.step='any';i.placeholder='mm';i.setAttribute('aria-label','Written length in mm');if(want&&!l)i.value=want[2];f.append(i,'mm',b);
   f.onsubmit=e=>{e.preventDefault();const w=+i.value;if(!(w>0))return;const k=w/pt,ratio='1 mm = '+(k/D.ptmm).toFixed(2)+' mm',off=l?(l.mm/w-1)*100:null,short=50/pt;out.replaceChildren();
     // a click is good to about half a point, so a short line cannot prove a scale
     if(l){const good=Math.abs(off)<=.2,unsure=!good&&Math.abs(off)<=Math.max(.5,short);out.append(el('p',(good?'Scale is right: ':unsure?'Not sure: ':'Scale is wrong: ')+Math.abs(off).toFixed(2)+'% '+(off<0?'short':'long')+' ('+Math.round(Math.abs(l.mm-w))+' mm).',good?'good':'off'));
@@ -150,6 +160,7 @@ function pick(x,y){const a=P.whole.a,i=near(P.whole,x,y,8/z).sort((p,q)=>foot(a,
     const at=t=>({x:a[i]+t*(a[i+2]-a[i]),y:a[i+1]+t*(a[i+3]-a[i+1])});sel={i,lo,hi,w:[at(0),at(1)],p:[at(lo),at(hi)],all:lo<=0&&hi>=1,only:lo<=0&&hi>=1}}
   const l=len(...sel.w),p=len(...sel.p),now=sel.all?l:p,r=card();r.append(el('b',now?M(now.mm):'No scale here','big'),el('p',sel.all?'Whole line':'Between crossing lines'));
   if(now&&now.far)r.append(el('p',FAR,'off'));
+  if(now&&handSheet(now.s))r.append(el('p',OWN,'off'));
   if(!sel.only&&l)r.append(el('p',sel.all?'Piece you clicked: '+M(p.mm):'Whole line: '+M(l.mm)+'. Click further along it to add the next piece, or the same piece again for the whole line.','mute'));
   if(now){const m=now.mm/1000,fit=P.rows.map(q=>({q,d:Math.abs(q.l-m)})).filter(q=>q.d<=Math.max(.05,.02*m)).sort((s,t)=>s.d-t.d).slice(0,4);
     if(P.rows.length)r.append(el('h2',fit.length?'MTO rows of this sheet with about this length':'No MTO row of this sheet has this length'));if(fit.length)r.append(table(['Member','MTO','Difference'],fit.map(({q})=>[q.t+', '+q.p,(+q.l).toFixed(3),diff(m,+q.l)])))}
@@ -179,7 +190,7 @@ $('tm').onclick=()=>use('measure');$('tl').onclick=()=>use('line');$('dark').onc
 function whole(){const w=stage.clientWidth,h=stage.clientHeight;z=Math.min(w/P.w,h/P.h)*.97;ox=(w-P.w*z)/2;oy=(h-P.h*z)/2;draw();later(0)}$('fit').onclick=whole;
 function size(){const q=devicePixelRatio||1;cv.width=stage.clientWidth*q;cv.height=stage.clientHeight*q;draw();if(P)later(60)}
 const floats=async b=>{const a=new Int32Array(await (await unzip(b)).arrayBuffer()),f=new Float64Array(a.length);for(let i=0;i<a.length;i++)f[i]=a[i]/100;return index(f)};
-async function open(i){if(i==n)return;n=i;const s=D.sheets[i];$('hint').textContent='Opening '+s.name+'...';from=snap=sel=shown=null;lit=-1;$('read').style.display='none';
+async function open(i){if(i==n)return;n=i;const s=D.sheets[i];$('hint').textContent='Opening '+s.name+'...';from=snap=sel=shown=want=null;lit=-1;$('read').style.display='none';
   if(!s.ready){const [svg,lines,wholeLines]=await Promise.all([unzip(s.svg).then(r=>r.text()),floats(s.lines),floats(s.whole)]);s.ready={...s,svg,lines,whole:wholeLines}}
   if(n!=i)return;P=s.ready;hint();side();whole()}
 $('title').textContent=D.title;D.sheets.forEach((s,i)=>{const b=el('button',s.name);b.onclick=()=>open(i);$('pages').append(b)});

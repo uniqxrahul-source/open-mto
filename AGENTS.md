@@ -14,13 +14,16 @@ asks for a steel take-off, follow **`skills/steel-mto/SKILL.md`** step by step. 
 5. `python mto.py takeoff <drawings> --analysis review.json --fill-from-analysis --out mto.xlsx`
 6. Cross-check the engine vs review table, fix, re-run, then report honestly
    (CHECK / ASSUMED rows, open questions).
+7. Ask the user to check the MTO with the 3D view and the 2D measuring view.
+8. Ask what is wrong, go back to the drawing, fix the MTO and show what changed.
 
 For a **3D checking view** run `python mto.py view3d mto.json --out model.html` (see the skill): never
 invent positions, and report what is not shown. For a **2D measuring view** of a PDF run
 `python mto.py view2d drawing.pdf --mto mto.json --out sheets.html`.
 
 Ask the user every decision as a **multiple-choice question** (pop-up if your tool has one, otherwise
-numbered options). Comparing with a finished MTO is **optional**: never ask for one before the take-off
+numbered options). Sort everything unclear into the categories of the skill, show the list, then ask category by
+category. First ask if the user has the explanation; if not, offer your assumptions as the options and mark the row ASSUMED. Comparing with a finished MTO is **optional**: never ask for one before the take-off
 is done.
 
 The estimator's measuring rules are in **`docs/RULES.md`** and always win.
@@ -32,5 +35,5 @@ The estimator's measuring rules are in **`docs/RULES.md`** and always win.
 - Engine: `engine/` (DXF / PDF reading, OCR, grids, frames, purlins, connections, weights).
   Review-file format and comparison: `engine/review.py`. CLI: `mto.py`. There is no website and no
   AI service call in this repo - you, the agent, do the looking.
-- Never commit client drawings, finished client MTOs or company names. Benchmarks on real jobs
+- Never commit, upload or publish the user's drawings, Excel files, results or job names, client drawings, finished client MTOs or company names. Benchmarks on real jobs
   stay on the contributor's own PC (see `CONTRIBUTING.md`).

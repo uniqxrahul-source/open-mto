@@ -1099,3 +1099,22 @@ def test_compare_says_when_other_mto_sheets_are_left_out(tmp_path, capsys):
     assert len(mto._read_mto_xlsx(str(tmp_path / "ref.xlsx"))) == 1
     out = capsys.readouterr().out
     assert "MTO- BUILDING B" in out and "RATES" not in out
+
+
+def test_a_page_without_scale_offers_its_written_dimensions():
+    import pymupdf
+
+    from engine.view2d import build_sheets, written_dimensions
+
+    words = [(0, 0, 20, 10, "5500"), (0, 50, 20, 60, "12,400"), (0, 90, 20, 99, "5500"), (0, 120, 9, 130, "150"), (0, 140, 9, 150, "M20")]
+    assert [d[2] for d in written_dimensions(words)] == [12400, 5500]  # longest first, once each, no plate sizes
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=1000, height=700)
+    page.insert_text((200, 195), "5500", fontsize=9)
+    for i in range(12):
+        page.insert_text((60, 400 + 12 * i), "GENERAL NOTE ABOUT STEEL", fontsize=6)
+    (lonely,) = build_sheets("a.pdf", doc.tobytes(), {})
+    assert not lonely["scales"] and [d[2] for d in lonely["dims"]] == [5500]
+    (known,) = build_sheets("b.pdf", _dimensioned_sheet(47.3).tobytes(), {})
+    assert known["scales"] and known["dims"] == []

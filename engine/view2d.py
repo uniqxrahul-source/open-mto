@@ -84,6 +84,18 @@ def written_scales(texts: list[tuple[float, float, str]]) -> list[int]:
     return sorted(found & set(known))
 
 
+def written_dimensions(words: list[tuple[Any, ...]]) -> list[list[float]]:
+    """Figures on the sheet that look like dimensions in mm, longest first, each value once: [x, y, mm]. For a page
+    without a scale: the user measures one of them to set it."""
+    found: dict[int, list[float]] = {}
+    for x0, y0, x1, y1, t in (w[:5] for w in words):
+        t = str(t).strip()
+        if re.fullmatch(r"[1-9]\d{2,4}|[1-9]\d?,\d{3}", t) and int(t.replace(",", "")) >= 300:
+            v = int(t.replace(",", ""))
+            found.setdefault(v, [round((x0 + x1) / 2.0, 1), round((y0 + y1) / 2.0, 1), v])
+    return [found[v] for v in sorted(found, reverse=True)]
+
+
 def scale_at(scales: list[dict[str, Any]], x: float, y: float) -> float | None:
     """mm per point at a place on the sheet: the detail box around it, else the scale of the sheet."""
     for s in sorted(scales, key=lambda s: s["box"] is None):
@@ -145,7 +157,7 @@ def build_sheets(name: str, data: bytes, records: dict[str, Any], result: dict[s
                 "lines": _ints([s for s in lines if math.dist(s[:2], s[2:]) >= 2.0]),
                 "whole": _ints(whole),
                 "scales": [{**s, "k": round(s["k"], 6)} for s in scales], "written": [f"1:{v}" for v in written],
-                "labels": labels, "rows": mine,
+                "labels": labels, "rows": mine, "dims": written_dimensions(words)[:40] if not any(s["box"] is None for s in scales) else [],
                 "theirs": theirs,
             }
         )

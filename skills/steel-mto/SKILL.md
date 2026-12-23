@@ -9,6 +9,9 @@ You are doing a structural steel take-off with the open-mto engine (`mto.py`) as
 tool. The engine is fast and exact with weights, but it misses things a person sees at a glance.
 **Your job is to look at the drawings, fix what the engine missed, and report honestly.**
 
+The order is always: **1. make the MTO** (first priority), **2. let the user check it** with the 3D view and the 2D
+measuring view, **3. ask for the errors they found and fix them**.
+
 Read `docs/RULES.md` before you start. Those are the estimator's rules; they win over your habits.
 
 ## Modes - ask which one if the user did not say
@@ -30,7 +33,28 @@ Whenever you need a decision, ask it as a **multiple-choice question**, not as o
   answer.
 - **Before measuring**, compare the drawings as `docs/RULES.md` says ("Before the take-off"). If a column
   position, level or roof slope disagrees, ask and wait for the answer.
-- Smaller doubts do not stop the work: assume, mark the row CHECK or ASSUMED, and list it in the report.
+- **Everything unclear, missing or contradictory: list it, sort it into categories, then ask.** Do not decide
+  silently, and do not ask one by one while you work. Leave out empty categories:
+
+  | Category | Examples |
+  |---|---|
+  | A. Drawings disagree | position, level, slope or size differs between two sheets (ask **before** measuring) |
+  | B. Size or section | label unreadable, cut off or missing |
+  | C. Quantity | number of frames, "TYP.", both sides, spacing notes |
+  | D. Length or scale | no dimension, no scale, unclear end of a member |
+  | E. Connections | plates, bolts, base plates, which joints a detail is for |
+  | F. Scope | in or out: "by others", existing steel, a member the rules do not cover |
+
+  First show the list: category, number of items, sheets, likely effect in tonnes. Then ask category by category,
+  A first, then the one with the most steel. Put items with the same cause into one question ("6 beams on the roof
+  plan have no size"). Small items are asked too, together in one question for their category.
+  1. Say what you found and ask if the user has the explanation or the solution.
+  2. In the same question write: "If you do not have it, I can assume one of these", and give your assumptions as
+     the options, each with its effect on the steel (pieces, metres or tonnes). Example options: "I know it, I will
+     explain", "Assume UB 457x152x52 like the frame beside it, about 1.2 t (Recommended)", "Leave it out and list it".
+  3. Use the answer. Mark an assumed row ASSUMED with the reason, and an explained row with "per user".
+  Categories B to F are asked before the final Excel.
+- If the user does not answer, take your recommended assumption, mark it ASSUMED and say so in the report.
 
 ## Workflow
 
@@ -69,8 +93,16 @@ Whenever you need a decision, ask it as a **multiple-choice question**, not as o
    - `engine only` / `review only`: one side missed it; check.
    Re-run step 6 after fixing the review file.
 8. **Report** to the user: total tonnage, the main sections, every row marked CHECK / ASSUMED,
-   your open questions, and what you could not read. Never claim an exact match; say what you
-   checked and what you did not.
+   your open questions, and what you could not read. Never claim an exact match or an accuracy
+   percentage; say what you checked and what you did not.
+9. **Ask the user to check it** (multiple choice): "Make the 3D and the 2D view (Recommended)" / "Only 3D" /
+   "Only 2D" / "No, finish here". The 3D view shows what was counted and what could not be placed; the 2D view
+   (PDF only) is for measuring lengths on the sheet. Make them as described below and tell the user what to look
+   at first: the heaviest rows, the ASSUMED rows and the "Not shown" list.
+10. **Ask what is wrong and fix it.** Ask the user to tell you every error with the sheet, the member and what it
+    should be. For each one: look at the drawing again, correct `review.json`, re-run step 6 and the views, look
+    for the **same mistake in other places**, and show the row before and after with the change in tonnes. If the
+    drawing says something else than the user, show where and ask. Go on until the user is satisfied.
 
 ## Optional: compare with a finished MTO
 
@@ -82,9 +114,9 @@ This is **optional**. The take-off is complete without it.
 - If the user gives a finished MTO early, do not open it until your own Excel is done; otherwise the
   comparison proves nothing.
 
-## Optional: 3D checking view
+## 3D checking view
 
-Do this when the user asks for a 3D view. After the report you may offer it once (multiple choice).
+For step 9, or whenever the user asks for a 3D view.
 1. `python mto.py view3d mto.json --out model.html` - one HTML file that opens offline in any browser.
    It shows the members the engine could locate and lists, with tonnes, what it could not.
    The result must come from `takeoff` of this version (older `mto.json` files hold no positions).
@@ -111,18 +143,22 @@ Do this when the user asks for a 3D view. After the report you may offer it once
 5. Tell the user how many tonnes are shown, how many are not, and what is approximate. The view never
    changes the MTO, and it is a checking model, not a fabrication model.
 
-## Optional: 2D measuring view (PDF)
+## 2D measuring view (PDF)
 
-Do this when the user wants to check lengths on the drawing, or when you doubt a scale.
+For step 9, when the user wants to check lengths on the drawing, or when you doubt a scale.
 1. `python mto.py view2d drawing.pdf --mto mto.json --out sheets.html` - one offline HTML file.
    `--measured other.pdf` compares distances measured in a PDF reader on the same sheets.
 2. Read the printed scale of every page. It comes from the written dimensions, not from the title block. Tell
-   the user which pages or details have no scale; there one known length has to be typed in the view.
+   the user which pages have no scale. There the view lists the written dimensions it can read: the user clicks
+   one, measures it, and the page gets its scale. On a page without any dimension the user sets the ratio; ask
+   which ratio is right (multiple choice, with the one written on the sheet) and treat those lengths as unconfirmed.
 3. A length marked "not confirmed" may be in a view with its own scale. Never use it in the MTO before a
    written dimension in that view confirms the scale.
 4. A line with the length of an MTO row is a hint, not proof that it is that member.
 
 ## Do not
+- Do not share the user's data. Drawings, finished MTOs, results, job names and client names stay on their PC: never
+  commit, upload, publish or paste them into an issue, a pull request, an example or a test.
 - Do not merge different members into long runs or multiply frames x bays when bays differ.
 - Do not invent members without evidence on the drawings; mark estimates as such.
 - Do not change `docs/RULES.md` or the engine's defaults without the user's OK; when the user gives

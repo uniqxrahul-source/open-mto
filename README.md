@@ -14,20 +14,19 @@ No website, no account, no extra service: it uses the AI plan you already have.
 > sheet images and text, so those **are sent to your AI provider**. For confidential drawings, check
 > that this is allowed, or run the engine alone (`python mto.py takeoff`).
 
-## Accuracy so far (engine alone, against a professional estimator's finished MTO)
+## Check every result before you use it
 
-| Job | Drawings | Total tonnage | Matched by section | Missed | Over-counted |
-|---|---|---|---|---|---|
-| A - portal shed with mezzanine | DXF | 99.5% | **98.4%** | 3.8 t | 2.6 t |
-| B - portal shed, 17 frames | SHX PDF (OCR) | 95.1% | **86.0%** | 28.6 t | 18.6 t |
-| C - office building, one sheet | vector PDF | **175%** | 94.5% | 3.1 t | 44.9 t |
+A take-off made by a program and an AI agent is a **draft for you to check**, not a finished quantity. How complete
+it is depends on the drawings: clear grids, labels and dimensions help, and on some drawings members are missed or
+counted twice. That is why the work always goes in this order:
 
-- A and B are the jobs the engine was **developed on**, so expect less on a new drawing.
-- C was not tuned: repeated labels are counted twice, which is why the total is far too high.
-- The full workflow (engine **plus** agent review) has not been measured yet. Sharing a
-  `compare` result in an issue is welcome but optional - numbers only, no drawings or job names.
+1. **MTO first.** The agent sorts everything unclear into categories (size, quantity, length, ...) and asks you. If you do not know either, it offers its
+   assumptions to choose from and marks the row ASSUMED.
+2. **You look at it:** the 3D view shows what was counted and lists what it could not place; the 2D view lets you
+   measure any length on the sheet.
+3. **You tell the agent what is wrong.** It goes back to the drawing, corrects the MTO and shows what changed.
 
-Always check the rows marked CHECK / ASSUMED before you use a result.
+Your drawings, Excel files and results stay out of git (`.gitignore`), and the agent is told never to publish them.
 
 ## Set up (once)
 ```
@@ -57,12 +56,13 @@ The agent follows `AGENTS.md` and `skills/steel-mto/SKILL.md`:
 **light** mode looks at few images (good for free / limited AI plans); **full** mode looks at every
 sheet and close-up.
 
-When the agent needs a decision, it asks you a multiple-choice question.
+When the agent needs a decision, it asks you a multiple-choice question. After the MTO it offers the 3D and 2D
+views so you can check it, and corrects what you find.
 
 **Optional:** if you have your own finished MTO for the same job, you can ask the agent to compare:
 `python mto.py compare mto.json your_mto.xlsx`.
 
-## 3D checking view (optional)
+## 3D checking view
 Ask your agent: *"Make the 3D view of this MTO."* You get one HTML file that opens offline in any
 browser. Turn it, hide member types, search a section, or click a member to see its MTO row and drawing.
 
@@ -80,7 +80,7 @@ browser. Turn it, hide member types, search a section, or click a member to see 
 - It is for checking the take-off by eye, not for fabrication: sections and joints are simplified, bolts and
   welds are not shown.
 
-## 2D measuring view (optional, PDF)
+## 2D measuring view (PDF)
 Ask your agent: *"Make the 2D view of this drawing."* You get one offline HTML file with every sheet.
 
 - **Automatic scale:** worked out from the dimensions written on the sheet, and it tells you how many of them
@@ -90,7 +90,9 @@ Ask your agent: *"Make the 2D view of this drawing."* You get one offline HTML f
 - **Is the scale right?** Measure a written dimension and type its value: you get right, not sure or wrong, and
   the correct ratio. You can set ratio, units and precision yourself, for the sheet or only for one area.
 - Where no written dimension confirms the scale it says **"Not confirmed here"**. Details often have their own
-  scale, and a sheet without dimensions gets no automatic scale: check one length you know first.
+  scale: check one length you know first.
+- **No scale found on a page?** The view lists the written dimensions it can read there. Click one, measure it, and
+  the page gets its scale. If there is no dimension at all, set the ratio yourself.
 - Undo and redo with Ctrl+Z / Ctrl+Y. The drawing file and the MTO are never changed.
 
 ## The command-line tool on its own
