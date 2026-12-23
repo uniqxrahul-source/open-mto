@@ -92,6 +92,8 @@ Whenever you need a decision, ask it as a **multiple-choice question**, not as o
      members, base plates per column mark.
    - **Column heights**: rows that say "height ASSUMED" or "NOT FOUND" are heavy; look for the height on the
      sections, else ask (category D). One mark can have several heights (roof, platform).
+   - **Marked members**: open the sheet for rows that say "longer than one bar" or "length NOT FOUND": the mark may
+     belong to only a part of the line. Count parts of a line that have no mark of their own.
    - **Exclusions**: RCC, "if required", wall-only hollow sections.
    - **Scale sanity**: check one known dimension (a grid bay) against the engine's lengths.
 5. **Write the review file** `review.json` in the format of `python mto.py schema`

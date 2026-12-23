@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import io
 import os
 import sys
@@ -1168,3 +1169,77 @@ def test_without_a_section_the_written_levels_are_assumed_for_this_building_only
     assert [(p[:6], q, h) for p, q, h, _ in rows] == [("UC 203", 1, 5.55), ("UC 254", 12, 9.45)]
     assert all("ASSUMED" in r[3] for r in rows)
     assert {r[2] for r in _column_rows({**plan, "layout": "B2 P3"}, _section(layout="B2 P2"))} == {7.6}  # another building
+
+
+# ---- members marked on a plan are measured on their drawn line (made-up plan: grids A-C at x = 0, 6, 12; 1-4 at y = 0 ... -24) ----
+
+
+def _marked(labels, segs, tiny=()):
+    from engine.plan_members import measure_marks
+
+    grids = {"num_axis": "y", "num": [(i + 1, -8.0 * i) for i in range(4)], "let": [("ABC"[i], 6.0 * i) for i in range(3)]}
+    ctx = {
+        "unit_to_m": 1.0,
+        "label_boxes": [(x - 0.3, y - 0.2, x + 0.3, y + 0.2, t, dx, dy) for x, y, t, dx, dy in labels],
+        "struct_segs": [(*s, math.dist(s[:2], s[2:]), "PDF") for s in segs],
+        "tiny_segs": [(*s, math.dist(s[:2], s[2:]), "PDF") for s in tiny],
+    }
+    return measure_marks(ctx, {"SB1": "UB 203X133X25", "SB2": "UB 457X191X67"}, (-3, -27, 15, 3), lambda x, y: x > 13, grids)
+
+
+def test_a_line_over_two_bays_with_two_marks_is_two_members():
+    got = _marked([(3, 0.4, "SB2", 1, 0), (9, 0.4, "SB2", 1, 0), (14, 0.4, "SB2", 1, 0)], [(0.1, 0, 11.9, 0)])
+    assert [(q["len"], q["bay"]) for q in got] == [(6.0, "A-B"), (6.0, "B-C")]  # the third mark is in the table
+
+
+def test_a_member_that_ends_between_grids_has_its_drawn_length():
+    # two separate pieces in one row: each keeps its own length, not the grid bay
+    got = _marked([(-0.4, -4, "SB2", 0, 1), (-0.4, -15, "SB2", 0, 1)], [(0, -0.1, 0, -9.0), (0, -9.3, 0, -23.9)])
+    assert [(round(q["len"], 2), q["bay"]) for q in got] == [(9.0, ""), (14.7, "")]
+
+
+def test_the_text_direction_picks_the_member_and_a_leader_finds_the_free_one():
+    joists = [(0.1, -2, 5.9, -2), (0.1, -3, 5.9, -3)]
+    got = _marked([(3, -1.7, "SB1", 1, 0), (5.6, -1.9, "SB2", 0, 1)], [*joists, (6, -0.1, 6, -7.9)])
+    assert [(q["mark"], q["len"]) for q in got] == [("SB1", 6.0), ("SB2", 8.0)]  # SB2 is nearer to the joist end
+    got = _marked([(3, 0.4, "SB1", 1, 0), (8, -4.8, "SB1", 1, 0)], [(0.1, 0, 5.9, 0), (9, -2.0, 9, -3.2)])
+    assert [q["len"] for q in got] == [6.0, 1.2]
+    assert _marked([(3, -12, "SB1", 1, 0)], [(0.1, 0, 5.9, 0)])[0]["len"] is None  # nothing near: said openly
+
+
+def test_grid_lines_and_their_dashes_are_not_members():
+    dashes = [(6.0, -0.5 - 2.0 * k, 6.0, -2.0 - 2.0 * k) for k in range(10)]
+    got = _marked([(5.7, -4, "SB2", 0, 1)], [(6.0, 2.0, 6.0, -26.0), *dashes, (6.1, -0.1, 6.1, -7.9)])
+    assert got[0]["len"] == 8.0
+
+
+def test_lines_exported_in_tiny_pieces_are_joined():
+    from engine.pdf_contexts import _join_tiny
+
+    line = [(10 + 0.4 * i, 50, 10.4 + 0.4 * i, 50) for i in range(100)]
+    letter = [(0, 0, 0.5, 0), (0.5, 0, 0.5, 0.5), (0.5, 0.5, 0, 0.5)]
+    (got,) = _join_tiny([*letter, *line, *letter])
+    assert [round(v, 1) for v in got[:5]] == [10.0, 50.0, 50.0, 50.0, 40.0]
+
+
+def test_grid_numbers_leave_out_view_numbers_and_dimensions():
+    from engine.grid_geometry import detect_grids
+    from engine.plan_members import grid_run
+
+    ctx = _grid_ctx()
+    ctx["texts"].insert(0, (-2.2, -30.0, "1"))  # the number of the view, near the row of bubbles
+    assert dict(detect_grids(ctx)["num"])[1] == 0.0
+    assert grid_run([(1, 0.0), (2, 5.0), (3, 9.0), (44, 30.0), (46, 31.0)]) == [(1, 0.0), (2, 5.0), (3, 9.0)]
+
+
+def test_a_platform_sheet_is_counted_whatever_its_name(tmp_path):
+    from engine.cad_workflow import _framing_schedule, _run_workflow_on_contexts
+    from engine.catalog import load_catalog
+
+    records = load_catalog().records
+    words = [(3, -1.7, "SB1"), (24, -30, "FRAMING SCHEDULE"), (23, -32, "SB1"), (27, -32, "200x200x6SHS"), (2, -34, "PIPE PLATFORM LAYOUT")]
+    ctx = {**_grid_ctx(extra_texts=words, segs=[(0.1, -2, 5.9, -2, 5.8, "PDF")]), "role": "SCHEDULE", "x0": -5, "y0": -40, "x1": 40, "y1": 10, "long_segs": []}
+    ctx["label_boxes"] = [(x - 0.2, y - 0.2, x + 0.2, y + 0.2, t, 1.0, 0.0) for x, y, t in ctx["texts"] if len(t) <= 6]
+    assert _framing_schedule(ctx, records)[0] == {"SB1": "SHS 200X200X6"}
+    res = _run_workflow_on_contexts([ctx], [], records, {}, [], [])
+    assert [(r["profile"], r["qty"], r["length_m"]) for r in res["steel_rows"] if "Mark SB1" in r["remarks"]] == [("SHS 200X200X6", 1, 6.0)]

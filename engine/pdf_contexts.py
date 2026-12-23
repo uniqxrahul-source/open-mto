@@ -9,6 +9,7 @@ page's calibrated drawing scale. Coordinates stay in PDF points so every
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from typing import Any
@@ -24,6 +25,7 @@ from engine.vector_scale import (
     boxes_seen,
     count_non_titleblock_words,
     page_words_seen,
+    seen_from,
     count_pdf_primitives,
 )
 
@@ -48,6 +50,21 @@ def _is_title_block(cx: float, cy: float, w_pt: float, h_pt: float, strip: float
     return cy > 0.975 * h_pt or cy < 0.02 * h_pt
 
 
+def _label_boxes(page: Any, h_pt: float) -> list[tuple[float, float, float, float, str, float, float]]:
+    """Short texts (marks) with their box and writing direction, y up: a mark is written along its member."""
+    turn = seen_from(page)
+    found = []
+    for blk in (page.get_text("dict") or {}).get("blocks", []):
+        for ln in blk.get("lines", []) or []:
+            txt = " ".join(str(sp.get("text", "")) for sp in ln.get("spans", []) or []).strip()
+            if txt and len(txt) <= 6:
+                x, y = ln.get("dir", (1.0, 0.0))
+                a, b, c, d = turn(0.0, 0.0, x, y)
+                found.append((ln.get("bbox", (0, 0, 0, 0)), txt, c - a, b - d))
+    boxes = boxes_seen(page, [f[0] for f in found])
+    return [(b[0], h_pt - b[3], b[2], h_pt - b[1], txt, dx, dy) for b, (_, txt, dx, dy) in zip(boxes, found)]
+
+
 def _native_lines(page: Any) -> list[tuple[float, float, float, float, str]]:
     found: list[tuple[Any, str]] = []
     data = page.get_text("dict") or {}
@@ -60,12 +77,35 @@ def _native_lines(page: Any) -> list[tuple[float, float, float, float, str]]:
     return [(*b, txt) for b, (_, txt) in zip(boxes_seen(page, [f[0] for f in found]), found)]
 
 
+def _join_tiny(pieces: list[tuple[float, float, float, float]], min_len: float = 12.0) -> list[tuple[float, float, float, float, float, str]]:
+    """Some PDF exports draw a line as thousands of pieces shorter than a point. Pieces that follow each other in a
+    straight line are one line again; what stays shorter than `min_len` points (letters, hatching) is dropped."""
+    out: list[tuple[float, float, float, float, float, str]] = []
+    sx = sy = ex = ey = 0.0
+    n = -1.0  # length of the open line, -1 = none
+
+    def close() -> None:
+        if n >= min_len:
+            out.append((sx, sy, ex, ey, n, "PDF"))
+
+    for x1, y1, x2, y2 in pieces:
+        if n >= 0.0 and math.hypot(x1 - ex, y1 - ey) <= 1.0:
+            reach = math.hypot(x2 - sx, y2 - sy)
+            # the old end must lie on the straight line from the start to the new end
+            off = abs((ex - sx) * (y2 - sy) - (ey - sy) * (x2 - sx)) / reach if reach else 9.0
+            if reach > n and off <= 0.12:
+                ex, ey, n = x2, y2, reach
+                continue
+        close()
+        sx, sy, ex, ey, n = x1, y1, x2, y2, math.hypot(x2 - x1, y2 - y1)
+    close()
+    return out
+
+
 def _merge_collinear(segs: list[tuple[float, float, float, float, float, str]], tol: float = 1.2, gap: float = 3.0):
     """PDF exports break one CAD member line into many pieces (at cleats, hatching, dash
     gaps). Join pieces that lie on the same straight line and touch, so a rafter measures
     its full length instead of one 2-3 m piece."""
-    import math
-
     groups: dict[tuple[int, int], list[tuple[float, float, float, float]]] = {}
     for x1, y1, x2, y2, _, _ in segs:
         ang = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
@@ -258,8 +298,11 @@ def build_pdf_contexts(
             u_m = mm_per_pt / 1000.0
 
             span = max(w_pt, h_pt)
-            raw_segs = []
-            for s in _extract_page_segments(page, min_pt=1.0):
+            raw_segs, tiny = [], []
+            for s in _extract_page_segments(page, min_pt=0.05):
+                if s["len_pt"] < 1.0:
+                    tiny.append((s["x1"], h_pt - s["y1"], s["x2"], h_pt - s["y2"]))
+                    continue
                 cx, cy = (s["x1"] + s["x2"]) / 2.0, (s["y1"] + s["y2"]) / 2.0
                 if _is_title_block(cx, cy, w_pt, h_pt, strip):
                     continue
@@ -299,7 +342,9 @@ def build_pdf_contexts(
                     "vh": h_pt,
                     "unit_to_m": u_m,
                     "texts": canvas,
+                    "label_boxes": _label_boxes(page, h_pt),
                     "struct_segs": segs,
+                    "tiny_segs": [t for t in _join_tiny(tiny) if t[4] * u_m >= 0.5],
                     "long_segs": long_segs,
                     "source": "PDF",
                 }

@@ -35,7 +35,8 @@ def detect_grids(ctx: dict[str, Any]) -> dict[str, Any] | None:
         # largest group of distinct labels sharing (nearly) the same x (coord=0) or y (coord=1)
         best: list[tuple[float, float, Any]] = []
         for it in items:
-            grp = [o for o in items if abs(o[coord] - it[coord]) <= tol]
+            # nearest first: a view number beside the bubbles must not take the place of the bubble "1"
+            grp = sorted((o for o in items if abs(o[coord] - it[coord]) <= tol), key=lambda o: round(abs(o[coord] - it[coord]) * u_m, 1))
             uniq: dict[Any, tuple[float, float, Any]] = {}
             for o in grp:
                 uniq.setdefault(o[2], o)
@@ -58,9 +59,9 @@ def detect_grids(ctx: dict[str, Any]) -> dict[str, Any] | None:
             line = [(o[0], o[1], start + i) for i, o in enumerate(line)]
         else:
             uniq: dict[Any, tuple[float, float, Any]] = {}
-            for o in line:
+            for o in sorted(line, key=lambda o: round(abs(o[coord] - ref) * u_m, 1)):  # nearest to the row first
                 uniq.setdefault(o[2], o)
-            line = list(uniq.values())
+            line = sorted(uniq.values(), key=lambda o: o[1 - coord])
         return line
 
     num_col, num_row = _full_line(nums, 0), _full_line(nums, 1)

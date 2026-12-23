@@ -15,6 +15,7 @@ import ezdxf
 
 from engine.column_layouts import column_layout_rows
 from engine.catalog import lookup_profile
+from engine.plan_members import grid_run, measure_marks
 from engine.positions import column_length_finder
 from engine.parsers import (
     PROFILE_PATTERN,
@@ -205,6 +206,12 @@ def _extract_stair_multiplier(texts: list[tuple[float, float, str]]) -> int:
     return 1
 
 
+def _type_first(t: str) -> str:
+    """"150x150x6SHS" in a table is SHS150x150x6."""
+    m = re.fullmatch(r"\s*(\d{2,4}(?:\s*[xX]\s*\d{1,4}(?:\.\d+)?){1,2})\s*(SHS|RHS|CHS|UB|UC|UPN|PFC|IPE|HEA|HEB)\s*", t)
+    return m.group(2) + m.group(1) if m else t
+
+
 def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]], heading: str = r"\bFRAMING\s+SCHEDULE\b") -> tuple[dict[str, str], list[tuple[str, float, float, float, float]]]:
     """A "FRAMING SCHEDULE" table on a plan (Type Mark | Type: SB1 | UC 203x203x46). The marks belong to this sheet
     only: SB1 is another section in another building. Returns the marks and the box around the table."""
@@ -215,7 +222,7 @@ def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]],
         if not re.search(heading, ht, re.I):
             continue
         sub = [(x, y, t) for x, y, t in txts if hx - 0.08 * vw <= x <= hx + 0.16 * vw and hy - 0.25 * vh <= y < hy]
-        profs = [(x, y, canon) for x, y, t in sub for _, canon, rec in _extract_profile_tokens(t, db_records) if rec]
+        profs = [(x, y, canon) for x, y, t in sub for _, canon, rec in _extract_profile_tokens(_type_first(t), db_records) if rec]
         pts = [(hx, hy)]
         for mx, my, mt in sub:
             mk = mt.strip().upper()
@@ -611,6 +618,36 @@ def _chain_figures(view_texts: list[tuple[float, float, str]]) -> set[tuple[floa
     return set(best) if len(best) >= 4 else set()
 
 
+def _measured_mark_rows(found: list[dict[str, Any]], marks: dict[str, str], ctx: dict[str, Any], db_records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows from marks measured on their drawn line; lengths within 30 mm go together."""
+    groups: dict[tuple[str, str, float], list[tuple[float, ...]]] = defaultdict(list)
+    count: Counter[tuple[str, str, float]] = Counter()
+    for q in sorted(found, key=lambda k: (k["mark"], k["bay"], k["len"] or 0.0)):
+        length = q["len"] if q["len"] is not None else 6.0
+        how = "NOT FOUND" if q["len"] is None else q["bay"]
+        key = next((k for k in groups if k[:2] == (q["mark"], how) and abs(k[2] - length) <= 0.03), (q["mark"], how, length))
+        groups[key].extend([q["seg"]] if q["seg"] else [])
+        count[key] += 1
+    rows = []
+    for (mk, how, length), segs in sorted(groups.items()):
+        rec = lookup_profile(db_records, marks[mk]) or {}
+        n = count[(mk, how, length)]
+        where = (
+            "no line found beside the mark, length NOT FOUND - default 6.0 m ASSUMED, ask the user" if how == "NOT FOUND"
+            else f"length {'grid ' + how + ' c/c' if how else 'measured on the drawn line'} (flange connection: deduct h/2 - check)"
+        )
+        if length > 16.0:
+            where += "; CHECK: longer than one bar, one mark stands at a line over several bays"
+        rows.append(
+            {
+                "drawing_ref": ctx["display_title"], "member_mark": "Beam", "profile": rec.get("profile", marks[mk]), "grade": "S355",
+                "qty": n, "length_m": length, "remarks": f"Mark {mk} x{n} counted on plan, {where}",
+                "at": {"sheet": ctx["layout"], "on": "floor", "segs": segs},
+            }
+        )
+    return rows
+
+
 def _count_schedule_marks(
     ctx: dict[str, Any],
     schedules: dict[str, Any],
@@ -628,7 +665,14 @@ def _count_schedule_marks(
     if not marks:
         return [], set()
     u_m = ctx["unit_to_m"]
-    grids = detect_grids({**ctx, "texts": [t for t in ctx["texts"] if t[2].strip().upper() not in marks]} if own else ctx)
+    if own:
+        # member marks (SB1, SC1) are no grid names; the middle of a bubble text is where the grid line is
+        spots = [((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, b[4]) for b in ctx.get("label_boxes") or []] or ctx["texts"]
+        grids = detect_grids({**ctx, "texts": [t for t in spots if t[2].strip().upper() not in marks and not re.fullmatch(r"[A-Z]{2,3}\d{1,2}", t[2].strip().upper())]})
+        if grids:
+            grids["num"] = grid_run(grids["num"])
+    else:
+        grids = detect_grids(ctx)
     area = None
     if own:
         # sections drawn beside the plan repeat the marks: only labels inside the grid lines are members
@@ -636,8 +680,11 @@ def _count_schedule_marks(
             return [], set()
         ps, ls = [p for _, p in grids["num"]], [p for _, p in grids["let"]]
         xs, ys = (ls, ps) if grids["num_axis"] == "y" else (ps, ls)
-        m = 1.5 / max(u_m, 1e-6)
+        m = (3.0 if ctx.get("label_boxes") else 1.5) / max(u_m, 1e-6)  # canopies and fascias stand outside the last grid
         area = (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
+    if own and ctx.get("label_boxes"):
+        found = measure_marks(ctx, own, area, lambda x, y: _in_box(x, y, schedules["sched_boxes"], lay), grids)
+        return _measured_mark_rows(found, own, ctx, db_records), {own[q["mark"]] for q in found}
     seen: list[tuple[float, float, str]] = []
     groups: Counter[tuple[str, str, str, float]] = Counter()
     drawn: dict[tuple[str, str, str, float], list[tuple[float, ...]]] = defaultdict(list)  # for the 3D view
@@ -1407,6 +1454,21 @@ def _run_workflow_on_contexts(
     mezz_vps = [v for v in vp_contexts if v["role"] == "MEZZANINE"]
     roof_vps = [v for v in vp_contexts if v["role"] == "ROOF"]
     lap_m = float(assump.get("purlin_lap_m", 0.0) or 0.0)
+
+    # Platforms and other floors with their own framing schedule, whatever the sheet is called
+    for pvp in vp_contexts:
+        if pvp["role"] in ("MEZZANINE", "ROOF") or not schedules["sheet_marks"].get(pvp["layout"]):
+            continue
+        if not any(re.search(r"\b(?:PLATFORM|FLOOR|FRAMING|BEAMS?|WALKWAY)\b.*\b(?:LAYOUT|PLAN)\b", t[2], re.I) for t in pvp["texts"]):
+            continue
+        mark_rows, _ = _count_schedule_marks(pvp, schedules, db_records)
+        all_mto_rows.extend(mark_rows)
+        lst = ", ".join(f"{m}={p}" for m, p in schedules["sheet_marks"][pvp["layout"]].items())
+        notes.append(
+            f"{pvp['display_title']}: counted {sum(q['qty'] for q in mark_rows)} platform members from the framing schedule marks ({lst})."
+            if mark_rows
+            else f"{pvp['display_title']}: framing schedule read ({lst}) but its marks could not be counted - count them by hand."
+        )
 
     for mvp in mezz_vps:
         u_m = mvp["unit_to_m"]
