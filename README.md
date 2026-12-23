@@ -111,6 +111,8 @@ python mto.py schema                             # review.json format
 - Finds the scale per sheet (grid dimensions, dimension chains, title block).
 - Recognises frame views and how many frames each stands for (`FRAME @ GRID (3 to 8)` = 6).
 - Counts purlins and bracing from the drawn lines bay by bay, sag rods and purlin cleats.
+- Counts columns from the marks on a column layout and reads each height from the section at its grid, else from a
+  written level (marked ASSUMED).
 - Decodes column / beam schedules and mark labels (ST1, SJ1, ...), compound column marks.
 - Connection plates per joint from detail callouts x frames.
 - Built-up / tapered sections, cold-formed Z / C, plates, rods, hollow sections.

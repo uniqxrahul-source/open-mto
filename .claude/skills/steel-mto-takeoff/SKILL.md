@@ -79,6 +79,8 @@ Whenever you need a decision, ask it as a **multiple-choice question**, not as o
      elevations), plates per joint.
    - **Members the engine has no rule for**: tie beams, flange braces, girts, gable posts, stair
      members, base plates per column mark.
+   - **Column heights**: rows that say "height ASSUMED" or "NOT FOUND" are heavy; look for the height on the
+     sections, else ask (category D). One mark can have several heights (roof, platform).
    - **Exclusions**: RCC, "if required", wall-only hollow sections.
    - **Scale sanity**: check one known dimension (a grid bay) against the engine's lengths.
 5. **Write the review file** `review.json` in the format of `python mto.py schema`

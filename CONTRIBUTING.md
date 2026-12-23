@@ -33,6 +33,7 @@ Thank you! This project needs two kinds of people:
 - `engine/parsers.py` - entry point `run_auto_takeoff`, profile-label scanner.
 - `engine/cad_workflow.py` - the sheet-by-sheet workflow (schedules, anchor plan, frames, roof,
   mezzanine, stairs, details).
+- `engine/column_layouts.py` - columns from marks on a column layout, heights from sections and levels.
 - `engine/pdf_contexts.py`, `engine/ocr_fallback.py`, `engine/vector_scale.py` - PDF / OCR / scale.
 - `engine/grid_geometry.py` - grids, bay-by-bay runs, bracing, dimension-chain scale.
 - `engine/catalog.py`, `engine/parametric.py` - section lookup and parametric weights.

@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 import ezdxf
 
+from engine.column_layouts import column_layout_rows
 from engine.catalog import lookup_profile
 from engine.positions import column_length_finder
 from engine.parsers import (
@@ -204,14 +205,14 @@ def _extract_stair_multiplier(texts: list[tuple[float, float, str]]) -> int:
     return 1
 
 
-def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]]) -> tuple[dict[str, str], list[tuple[str, float, float, float, float]]]:
+def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]], heading: str = r"\bFRAMING\s+SCHEDULE\b") -> tuple[dict[str, str], list[tuple[str, float, float, float, float]]]:
     """A "FRAMING SCHEDULE" table on a plan (Type Mark | Type: SB1 | UC 203x203x46). The marks belong to this sheet
     only: SB1 is another section in another building. Returns the marks and the box around the table."""
     txts, vw, vh = vp["texts"], vp["vw"], vp["vh"]
     marks: dict[str, str] = {}
     boxes: list[tuple[str, float, float, float, float]] = []
     for hx, hy, ht in txts:
-        if not re.search(r"\bFRAMING\s+SCHEDULE\b", ht, re.I):
+        if not re.search(heading, ht, re.I):
             continue
         sub = [(x, y, t) for x, y, t in txts if hx - 0.08 * vw <= x <= hx + 0.16 * vw and hy - 0.25 * vh <= y < hy]
         profs = [(x, y, canon) for x, y, t in sub for _, canon, rec in _extract_profile_tokens(t, db_records) if rec]
@@ -1057,11 +1058,16 @@ def _run_workflow_on_contexts(
     ap_rows, ap_ab, anchor_cols_seen = _compute_anchor_plan_members(anchor_vps, schedules, elev_heights, db_records, assump, column_length_finder(vp_contexts, column_lines))
     all_mto_rows.extend(ap_rows)
     all_ab_rows.extend(ap_ab)
+    layout_rows, layout_notes = column_layout_rows(
+        vp_contexts, _framing_schedule, db_records, lambda p: float((lookup_profile(db_records, p) or {}).get("unit_wt") or 0.0)
+    )
+    all_mto_rows.extend(layout_rows)
+    notes.extend(layout_notes)
     workflow_steps.append(
         {
             "step": "3. Anchor Plan Columns & Base Plates",
             "status": "done",
-            "detail": f"Extracted {sum(anchor_cols_seen.values())} columns across grid marks, matching Base Plates & {sum(a['qty'] for a in ap_ab)} Anchor Bolts.",
+            "detail": f"Extracted {sum(anchor_cols_seen.values()) + sum(q['qty'] for q in layout_rows)} columns across grid marks, matching Base Plates & {sum(a['qty'] for a in ap_ab)} Anchor Bolts.",
         }
     )
 

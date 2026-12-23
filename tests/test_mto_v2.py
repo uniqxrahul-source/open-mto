@@ -1118,3 +1118,53 @@ def test_a_page_without_scale_offers_its_written_dimensions():
     assert not lonely["scales"] and [d[2] for d in lonely["dims"]] == [5500]
     (known,) = build_sheets("b.pdf", _dimensioned_sheet(47.3).tobytes(), {})
     assert known["scales"] and known["dims"] == []
+
+
+# ---- columns from a column layout sheet (made-up building: grids 1-4 along y, A-C along x) ----
+
+
+def _column_rows(*other_sheets):
+    from engine.cad_workflow import _framing_schedule, lookup_profile
+    from engine.catalog import load_catalog
+    from engine.column_layouts import column_layout_rows
+
+    records = load_catalog().records
+    marks = [(6.0 * i + 0.4, -8.0 * j - 0.4, "SC1") for i in range(3) for j in range(4)] + [(14.2, -8.0, "SC2")]
+    table = [(24.0, -30.0, "COLUMN SCHEDULE"), (23.0, -31.0, "MARK"), (23.0, -32.0, "SC1"), (27.0, -32.0, "UC 254x254x73"), (23.0, -33.0, "SC2"), (27.0, -33.0, "UC 203x203x46")]
+    layout = {**_grid_ctx(extra_texts=marks + table + [(2.0, -34.0, "COLUMN LAYOUT"), (30.0, -10.0, "SC1")]), "layout": "B1 P1", "display_title": "B1 P1", "role": "DETAIL"}
+    rows, notes = column_layout_rows([layout, *other_sheets], _framing_schedule, records, lambda p: lookup_profile(records, p)["unit_wt"])
+    assert "13 columns" in notes[0]  # not the table and not the detail beside the plan
+    return sorted((r["profile"], r["qty"], r["length_m"], r["remarks"]) for r in rows)
+
+
+def _section(texts=(), foot=0.0, layout="B1 P2", k=0.5):
+    """Section at grid 1 drawn at another scale than its sheet: 1 unit on it is `k` m. Columns at A (9 m), B (10 m), C (9 m)."""
+    segs, words = [], [(6.0 * i / k, 30.0, "ABC"[i]) for i in range(3)]
+    for i, top in enumerate((9.0, 10.0, 9.0)):
+        x = 6.0 * i / k
+        segs += [(x + s * 0.127 / k, foot / k, x + s * 0.127 / k, top / k, (top - foot) / k, "PDF") for s in (-1, 1)]
+        words.append((x + 0.8 / k, 7.5 / k, "SC1"))
+    words += [(8.0, -4.0, "SECTION ALONG GRID 1"), *texts]
+    return {"layout": layout, "display_title": layout, "role": "ROOF", "unit_to_m": 1.0, "texts": words, "struct_segs": segs, "vw": 60, "vh": 60}
+
+
+def test_columns_are_counted_on_the_layout_and_measured_on_the_section():
+    rows = _column_rows(_section())
+    assert [(p, q, h) for p, q, h, _ in rows if "254" in p] == [("UC 254X254X73", 4, 10.0), ("UC 254X254X73", 8, 9.0)]
+    # no height anywhere for SC2: said openly, never silent
+    assert [(q, h) for p, q, h, _ in rows if "203" in p] == [(1, 7.6)] and "NOT FOUND" in rows[0][3]
+
+
+def test_a_section_cut_off_below_is_measured_from_the_written_level():
+    level = [(-4.0, 20.0, "ROOF +10.000")]  # beside the top of the middle column
+    rows = _column_rows(_section(level, foot=6.0))
+    assert [(q, h) for p, q, h, _ in rows if "254" in p] == [(4, 10.0), (8, 9.0)]
+
+
+def test_without_a_section_the_written_levels_are_assumed_for_this_building_only():
+    plan = {"layout": "B1 P3", "display_title": "", "role": "ROOF", "unit_to_m": 1.0, "struct_segs": [], "vw": 60, "vh": 60,
+            "texts": [(0, 0, "ROOF LEVEL +9.450"), (0, 9, "TOP OF CANOPY +10.050"), (0, 5, "MEZZANINE LEVEL +5.550"), (9, 9, "SC1")]}
+    rows = _column_rows(plan)
+    assert [(p[:6], q, h) for p, q, h, _ in rows] == [("UC 203", 1, 5.55), ("UC 254", 12, 9.45)]
+    assert all("ASSUMED" in r[3] for r in rows)
+    assert {r[2] for r in _column_rows({**plan, "layout": "B2 P3"}, _section(layout="B2 P2"))} == {7.6}  # another building
