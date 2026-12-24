@@ -22,6 +22,15 @@ def building_of(layout: str) -> str:
     return re.sub(r"\s+P\d+$", "", layout)
 
 
+def _mark_in(t: str, marks: dict[str, str]) -> str | None:
+    """The steel mark in a label: "SC1", "(UC1)", or "(UC1/C1)" where C1 is the concrete column beside it."""
+    t = t.strip().upper()
+    if not re.fullmatch(r"\(?\s*[A-Z]{1,3}\d{1,2}(?:\s*/\s*[A-Z]{1,3}\d{1,2})*\s*\)?", t):
+        return None
+    hits = [q for q in re.findall(r"[A-Z]{1,3}\d{1,2}", t) if q in marks]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _grid_name(t: str) -> str:
     t = t.strip().upper()
     return str(int(t)) if t.isdigit() else t
@@ -112,33 +121,58 @@ def _levels(sheets: list[dict[str, Any]]) -> tuple[float | None, float | None]:
     return top, max((v for v in floors if top is None or v < 0.75 * top), default=None)
 
 
-def column_layout_rows(contexts: list[dict[str, Any]], read_table: Callable[..., Any], records: dict[str, Any], weight: Callable[[str], float]) -> tuple[list[dict[str, Any]], list[str]]:
+def column_layout_rows(contexts: list[dict[str, Any]], read_table: Callable[..., Any], records: dict[str, Any], weight: Callable[[str], float], sizes: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """`sizes` = mark -> section given by the user or read from the picture, for tables that hold no readable text."""
     from engine.grid_geometry import detect_grids
 
     rows: list[dict[str, Any]] = []
     notes: list[str] = []
+    counted: dict[tuple[str, tuple[str, ...]], list[tuple[str, float, float]]] = defaultdict(list)
     for ctx in contexts:
         if ctx["role"] == "ANCHOR_PLAN" or not any(re.search(r"\bCOLUMNS?\s+LAYOUT\b", t[2], re.I) for t in ctx["texts"]):
             continue
         marks, tables = read_table(ctx, records, r"\bCOLUMN\s+SCHEDULE\b")
-        if not marks:
+        if not marks:  # no table here: marks named on another sheet of the file ("UC1 254X254X73" on a base detail)
+            named = ctx.get("named_marks") or {}
+            marks = {k: v for k, v in named.items() if any(_mark_in(t[2], {k: v}) for t in ctx["texts"])}
+        steel = {q for t in ctx["texts"] for q in re.findall(r"\b(?:UC|UB|SC)\d{1,2}\b", t[2].upper()) if _mark_in(t[2], {q: ""})}
+        marks = {**marks, **{k: v for k, v in (sizes or {}).items() if any(_mark_in(t[2], {k: v}) for t in ctx["texts"])}}
+        if not marks and not steel:
             continue
+        marks = {**{k: "" for k in steel}, **marks}  # "" = a steel column whose size is not readable text
         u, lay = ctx["unit_to_m"], ctx["layout"]
-        grids = detect_grids({**ctx, "texts": [t for t in ctx["texts"] if t[2].strip().upper() not in marks]})
+        grids = detect_grids({**ctx, "texts": [t for t in ctx["texts"] if not _mark_in(t[2], marks)]})
         if not grids or not grids["let"]:
             notes.append(f"{ctx['display_title']}: column schedule read, but no grid found - count the columns by hand.")
             continue
-        num, let = [(str(n), p) for n, p in grids["num"]], [(str(n), p) for n, p in grids["let"]]
+        num, let = [(grids.get("prefix", "") + str(n), p) for n, p in grids["num"]], [(str(n), p) for n, p in grids["let"]]
         across, up = (let, num) if grids["num_axis"] == "y" else (num, let)  # grids by their x, grids by their y
         m = 3.0 / u  # small columns (stairs, canopies) stand a little outside the last grid
         box = (min(p for _, p in across) - m, min(p for _, p in up) - m, max(p for _, p in across) + m, max(p for _, p in up) + m)
         places: list[tuple[float, float, str]] = []
         for x, y, t in ctx["texts"]:
-            mk = t.strip().upper()
-            if any(q[1] <= x <= q[3] and q[2] <= y <= q[4] for q in tables):
+            mk = _mark_in(t, marks)
+            if not mk or any(q[1] <= x <= q[3] and q[2] <= y <= q[4] for q in tables):
                 continue
-            if mk in marks and box[0] <= x <= box[2] and box[1] <= y <= box[3] and not any(k == mk and abs(x - a) * u < 0.3 and abs(y - b) * u < 0.3 for a, b, k in places):
+            if box[0] <= x <= box[2] and box[1] <= y <= box[3] and not any(k == mk and abs(x - a) * u < 0.3 and abs(y - b) * u < 0.3 for a, b, k in places):
                 places.append((x, y, mk))
+        # the ground floor and the upper floor layout show the same column: count it on the first one
+        x00, y00 = min(p for _, p in across), min(p for _, p in up)
+        before = counted[(building_of(lay), tuple(sorted(n for n, _ in [*across, *up])))]
+        here_again = [p for p in places if any(k == p[2] and abs((p[0] - x00) * u - a) < 1.0 and abs((p[1] - y00) * u - b) < 1.0 for k, a, b in before)]
+        if here_again:
+            notes.append(f"{ctx['display_title']}: {len(here_again)} columns are the ones counted on an earlier column layout - not counted again.")
+            places = [p for p in places if p not in here_again]
+        before.extend((k, (x - x00) * u, (y - y00) * u) for x, y, k in places)
+        unsized = Counter(k for _, _, k in places if not marks[k])
+        if unsized:
+            lst = ", ".join(f"{k} x{n}" for k, n in sorted(unsized.items()))
+            example = ", ".join(f'"{k}": "<section>"' for k in sorted(unsized))
+            notes.append(
+                f"{ctx['display_title']}: COLUMNS NOT IN THE TOTAL - {lst} counted, but no readable text gives their size. Look at the column and base details, "
+                f'then run again with --assumptions holding {{"mark_sizes": {{{example}}}}}.'
+            )
+            places = [p for p in places if marks[p[2]]]
         if not places:
             continue
         others = [c for c in contexts if c is not ctx and building_of(c["layout"]) == building_of(lay)]
@@ -146,7 +180,7 @@ def column_layout_rows(contexts: list[dict[str, Any]], read_table: Callable[...,
         seen = [h for c in others for h in section_heights(c, families, set(marks))]
         roof, floor = _levels(others)
         on_roof = {t[2].strip().upper() for c in others if c["role"] == "ROOF" for t in c["texts"]}
-        heaviest = max(weight(p) for p in marks.values())
+        heaviest = max(weight(p) for p in marks.values() if p)
 
         def height(x: float, y: float, mk: str) -> tuple[float, str]:
             here = (x * u, y * u)

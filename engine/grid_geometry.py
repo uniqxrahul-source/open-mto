@@ -19,6 +19,38 @@ import statistics
 from typing import Any
 
 
+def _xy_grids(ctx: dict[str, Any]) -> dict[str, Any] | None:
+    """Grids named X1, X2 ... across Y1, Y2 ...: the longer family is numbered, the other one takes the place of the
+    letters. "prefix" is the letter of the numbered family, so that its names can be written in full."""
+    tol = 1.5 / max(ctx["unit_to_m"], 1e-6)
+    lines: dict[str, tuple[int, dict[int, float]]] = {}
+    for name in "XY":
+        spots = [(x, y, int(m.group(1))) for x, y, t in ctx["texts"] for m in [re.fullmatch(name + r"\s?-?(\d{1,2})", t.strip().upper())] if m]
+        best: tuple[int, dict[int, float]] = (0, {})
+        for coord in (0, 1):  # the row of bubbles runs along this coordinate
+            for ref in spots:
+                row: dict[int, float] = {}
+                for q in sorted(spots, key=lambda q: abs(q[1 - coord] - ref[1 - coord])):
+                    if abs(q[1 - coord] - ref[1 - coord]) <= tol:
+                        row.setdefault(q[2], q[coord])
+                if len(row) > len(best[1]):
+                    best = (coord, row)
+        at = [p for _, p in sorted(best[1].items())]
+        steps = {b > a for a, b in zip(at, at[1:])}
+        if len(at) < 2 or len(steps) != 1:  # grid numbers only go up or only go down
+            return None
+        lines[name] = best
+    num, let = ("X", "Y") if len(lines["X"][1]) >= len(lines["Y"][1]) else ("Y", "X")
+    if len(lines[num][1]) < 3 or lines[num][0] == lines[let][0]:
+        return None
+    return {
+        "num_axis": "x" if lines[num][0] == 0 else "y",
+        "num": sorted(lines[num][1].items()),
+        "let": sorted(((f"{let}{n}", p) for n, p in lines[let][1].items()), key=lambda k: k[1]),
+        "prefix": num,
+    }
+
+
 def detect_grids(ctx: dict[str, Any]) -> dict[str, Any] | None:
     """
     Find the grid bubbles: numbered grids (1, 2, 3 ...) and lettered grids (A, B, C ...).
@@ -26,6 +58,9 @@ def detect_grids(ctx: dict[str, Any]) -> dict[str, Any] | None:
     num_axis "y" means numbered grid LINES are horizontal (bubbles stacked in a column),
     so numbered positions are y values and lettered positions are x values.
     """
+    xy = _xy_grids(ctx)
+    if xy:
+        return xy
     u_m = ctx["unit_to_m"]
     tol = 1.5 / max(u_m, 1e-6)
     nums = [(x, y, int(t.strip())) for x, y, t in ctx["texts"] if re.fullmatch(r"\d{1,2}", t.strip()) and 0 < int(t.strip()) <= 60]
@@ -231,6 +266,37 @@ def count_runs_across_frames(
     }
 
 
+def _join_dashes(segs: list[tuple[Any, ...]], gap: float, dash: float) -> list[tuple[Any, ...]]:
+    """Slanting dash-dot lines as whole lines: pieces on one line with at most `gap` between them become one when a
+    piece shorter than `dash` is among them. Longer pieces that only meet end to end are separate rods."""
+    lines: dict[int, list[list[Any]]] = defaultdict(list)  # by whole degree
+    for x1, y1, x2, y2, ln, layer in sorted(segs, key=lambda s: -s[4]):
+        ang = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
+        for d in (0, -1, 1, -2, 2):
+            hit = next((q for q in lines[(int(ang) + d) % 180] if abs((x1 - q[0]) * q[3] - (y1 - q[1]) * q[2]) <= 0.4 * gap and abs((x2 - q[0]) * q[3] - (y2 - q[1]) * q[2]) <= 0.4 * gap), None)
+            if hit:
+                break
+        else:
+            hit = [x1, y1, (x2 - x1) / ln, (y2 - y1) / ln, layer, []]
+            lines[int(ang)].append(hit)
+        hit[5].append((*sorted((x - hit[0]) * hit[2] + (y - hit[1]) * hit[3] for x, y in ((x1, y1), (x2, y2))), (x1, y1, x2, y2, ln, layer)))
+    out = []
+    for x0, y0, ux, uy, layer, spans in (q for group in lines.values() for q in group):
+        runs: list[list[Any]] = []
+        for a, b, seg in sorted(spans):
+            if runs and a <= runs[-1][1] + gap:
+                runs[-1][1] = max(runs[-1][1], b)
+                runs[-1][2].append(seg)
+            else:
+                runs.append([a, b, [seg]])
+        for a, b, parts in runs:
+            if len(parts) > 1 and min(q[4] for q in parts) < dash:
+                out.append((x0 + a * ux, y0 + a * uy, x0 + b * ux, y0 + b * uy, b - a, layer))
+            else:
+                out.extend(parts)
+    return out
+
+
 def count_bracing_diagonals(
     ctx: dict[str, Any],
     grids: dict[str, Any],
@@ -250,7 +316,8 @@ def count_bracing_diagonals(
     m = 1.0 / u_m
     cands = []
     seen: set[tuple[int, int, int, int]] = set()
-    for x1, y1, x2, y2, l_raw, layer in segs:
+    slanting = [s for s in segs if min(abs(s[2] - s[0]), abs(s[3] - s[1])) >= 0.27 * s[4] > 0 and not re.search(r"GRID|AXIS|CENT|DEFPOINT|DIM|TEXT|TABLE|HATCH", str(s[5]), re.I)]
+    for x1, y1, x2, y2, l_raw, layer in _join_dashes(slanting, 0.25 / u_m, 1.5 / u_m):
         if re.search(r"GRID|AXIS|CENT|DEFPOINT|DIM|TEXT|TABLE|HATCH", str(layer), re.I):
             continue
         dx, dy = abs(x2 - x1), abs(y2 - y1)

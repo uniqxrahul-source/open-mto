@@ -12,11 +12,13 @@ from __future__ import annotations
 import math
 import os
 import re
+from collections import defaultdict
 from typing import Any
 
 import pymupdf as fitz
 
 from engine.ocr_fallback import normalize_ocr_steel_text, ocr_region, run_page_ocr
+from engine.sheet_scale import page_lines, sheet_scales
 from engine.vector_scale import (
     PT_TO_MM,
     _parse_title_block_scales,
@@ -201,6 +203,7 @@ def build_pdf_contexts(
     contexts: list[dict[str, Any]] = []
     excluded: list[str] = []
     page_reports: list[dict[str, Any]] = []
+    named: dict[str, list[str]] = defaultdict(list)
 
     doc = fitz.open(stream=fbytes, filetype="pdf")
     try:
@@ -281,11 +284,20 @@ def build_pdf_contexts(
             from engine.grid_geometry import dimension_chain_scale, grid_dimension_scale
 
             grid_sc = grid_dimension_scale(canvas) or dimension_chain_scale(canvas)
+            own_sc = None
+            if not (grid_sc and grid_sc[1] >= 3):
+                own_sc = next((q for q in sheet_scales(words, page_lines(page), w_pt, h_pt, tuple(written)) if q["box"] is None), None)
             strong_dims = str(scale.confidence).startswith("High")
             if grid_sc and grid_sc[1] >= 3:
                 # best evidence: grid dimension figures written between the grid bubbles
                 mm_per_pt = grid_sc[0] * 1000.0
                 scale_lbl = f"1:{round(mm_per_pt / PT_TO_MM)} (from {grid_sc[1]} grid dimensions)"
+            elif own_sc:
+                # every written dimension measured on its dimension line: right also when the sheet was printed smaller
+                mm_per_pt = own_sc["k"]
+                scale_lbl = f"1:{round(mm_per_pt / PT_TO_MM, 1):g} (from {own_sc['dims']} dimensions on the sheet)"
+                if written_mm and abs(mm_per_pt - written_mm) / written_mm > 0.02:
+                    notes.append(f"{layout}: the sheet says 1:{round(written_mm / PT_TO_MM)}, its dimensions give 1:{mm_per_pt / PT_TO_MM:.1f} (printed at another size) - using the dimensions.")
             elif scale.mm_per_pt and written_mm and not strong_dims and abs(float(scale.mm_per_pt) - written_mm) / written_mm > 0.05:
                 notes.append(
                     f"{layout}: dimension check suggested {scale.equivalent_ratio} but the sheet says 1:{round(written_mm / PT_TO_MM)} - using the sheet scale."
@@ -316,6 +328,10 @@ def build_pdf_contexts(
             long_segs = [sg for sg in merged if sg[4] * u_m >= 2.0]
 
             ps_text = " | ".join(title_txt)
+            for _, _, t in canvas:  # "UC1 254X254X73" on a detail sheet names the mark, also when that sheet is left out
+                m_nm = re.search(r"\b(U[BC])(\d{1,2})\s*[:=-]?\s+(\d{3}\s*[xX×*]\s*\d{2,3}\s*[xX×*]\s*\d{2,3})\b", t)
+                if m_nm:
+                    named[m_nm.group(1) + m_nm.group(2)].append(f"{m_nm.group(1)} {m_nm.group(3)}")
             role = _classify_structural_sheet(layout, f"{ps_text}\n{all_txt}")
             disp = _clean_layout_display_name(layout, role, canvas)
             page_reports.append(
@@ -356,6 +372,8 @@ def build_pdf_contexts(
     finally:
         doc.close()
 
+    for c in contexts:
+        c["named_marks"] = {k: max(set(v), key=lambda q: (v.count(q), q)) for k, v in named.items()}
     return contexts, excluded, {
         "file": fname,
         "type": "PDF (7-Step Engineering Pipeline)",

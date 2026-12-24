@@ -213,7 +213,7 @@ def _type_first(t: str) -> str:
     return m.group(2) + m.group(1) if m else t
 
 
-def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]], heading: str = r"\bFRAMING\s+SCHEDULE\b") -> tuple[dict[str, str], list[tuple[str, float, float, float, float]]]:
+def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]], heading: str = r"\bFRAMING\s+SCHEDULE\b|\b(?:TABLE|SCHEDULE|LIST)\s+OF\s+STEEL\s+SECTIONS?\b") -> tuple[dict[str, str], list[tuple[str, float, float, float, float]]]:
     """A "FRAMING SCHEDULE" table on a plan (Type Mark | Type: SB1 | UC 203x203x46). The marks belong to this sheet
     only: SB1 is another section in another building. Returns the marks and the box around the table."""
     txts, vw, vh = vp["texts"], vp["vw"], vp["vh"]
@@ -225,10 +225,13 @@ def _framing_schedule(vp: dict[str, Any], db_records: dict[str, dict[str, Any]],
         sub = [(x, y, t) for x, y, t in txts if hx - 0.08 * vw <= x <= hx + 0.16 * vw and hy - 0.25 * vh <= y < hy]
         profs = [(x, y, canon) for x, y, t in sub for _, canon, rec in _extract_profile_tokens(_type_first(t), db_records) if rec]
         pts = [(hx, hy)]
+        names = [(x, y) for x, y, t in sub if re.fullmatch(r"[A-Z]{1,3}\d{1,2}", t.strip().upper())]
         for mx, my, mt in sub:
             mk = mt.strip().upper()
-            row = [(abs(y - my), x, y, c) for x, y, c in profs if x > mx and abs(y - my) <= 0.008 * vh]
-            if re.fullmatch(r"[A-Z]{1,3}\d{1,2}", mk) and row:
+            # two tables side by side (MB1 | size | SB1 | size): a size belongs to the mark just left of it
+            end = min((x for x, y in names if x > mx + 1e-6 and abs(y - my) <= 0.008 * vh), default=float("inf"))
+            row = [(abs(y - my), x, y, c) for x, y, c in profs if mx < x < end and abs(y - my) <= 0.008 * vh]
+            if (mx, my) in names and row:
                 _, px, py, canon = min(row)
                 marks.setdefault(mk, canon)
                 pts += [(mx, my), (px, py)]
@@ -1107,7 +1110,8 @@ def _run_workflow_on_contexts(
     all_mto_rows.extend(ap_rows)
     all_ab_rows.extend(ap_ab)
     layout_rows, layout_notes = column_layout_rows(
-        vp_contexts, _framing_schedule, db_records, lambda p: float((lookup_profile(db_records, p) or {}).get("unit_wt") or 0.0)
+        vp_contexts, _framing_schedule, db_records, lambda p: float((lookup_profile(db_records, p) or {}).get("unit_wt") or 0.0),
+        sizes={str(k).strip().upper(): (lookup_profile(db_records, str(v)) or {}).get("profile") or str(v) for k, v in (assump.get("mark_sizes") or {}).items()},
     )
     all_mto_rows.extend(layout_rows)
     notes.extend(layout_notes)
@@ -1725,7 +1729,7 @@ def _run_workflow_on_contexts(
             from engine.grid_geometry import count_bracing_diagonals, detect_grids
 
             grids_b = detect_grids(rvp)
-            br = count_bracing_diagonals(rvp, grids_b, rvp.get("long_segs") or rvp["struct_segs"]) if grids_b else None
+            br = count_bracing_diagonals(rvp, grids_b, [*rvp.get("long_segs", []), *rvp["struct_segs"]]) if grids_b else None
             if br and br["rods"] > 0:
                 bprof = max(brace_profs, key=lambda c: roof_counts[(c, "Bracing Rod")])
                 # "2 x 20 mm DOUBLE ROD": two rods on every drawn diagonal

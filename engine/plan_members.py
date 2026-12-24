@@ -17,7 +17,7 @@ BESIDE, SNAP, REACH = 1.0, 0.35, 2.6  # metres
 def measure_marks(ctx: dict[str, Any], marks: dict[str, str], area: tuple[float, float, float, float], skip: Any, grids: dict[str, Any]) -> list[dict[str, Any]]:
     """One entry per mark inside `area`: {"mark", "len" (m) or None, "seg", "bay"}. `skip(x, y)`: the schedule table."""
     u = ctx["unit_to_m"]
-    ps, ls = [(str(n), p * u) for n, p in grids["num"]], [(str(n), p * u) for n, p in grids["let"]]
+    ps, ls = [(grids.get("prefix", "") + str(n), p * u) for n, p in grids["num"]], [(str(n), p * u) for n, p in grids["let"]]
     gx, gy = (ls, ps) if grids["num_axis"] == "y" else (ps, ls)
     labels: list[dict[str, Any]] = []
     for x0, y0, x1, y1, txt, dx, dy in ctx["label_boxes"]:

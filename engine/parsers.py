@@ -56,6 +56,12 @@ def _clean_cad_text(raw: str) -> str:
     s = re.sub(r"\\[LlOoKk]", " ", s)
     s = s.replace("{", " ").replace("}", " ")
     s = normalize_cad_symbols(s)
+    # "Z30020" is a Z 300 deep and 2.0 thick; "C20020" only when the text says that it is a purlin or girt
+    s = re.sub(r"(?<![A-Za-z0-9])Z\s*-?\s*([1-4]\d{2})([1-3]\d)(?![\d./xX])", lambda m: f"Z {m.group(1)}/{int(m.group(2)) / 10}", s, flags=re.I)
+    if re.search(r"PURLIN|GIRT", s, re.I):
+        s = re.sub(r"(?<![A-Za-z0-9])C\s*-?\s*([1-4]\d{2})([1-3]\d)(?![\d./xX])", lambda m: f"C {m.group(1)}/{int(m.group(2)) / 10}", s, flags=re.I)
+    # metric "HSS 254x254x7.9" is a square or rectangular hollow section (30 mm and up: "HSS 10x10x0.5" is in inches)
+    s = re.sub(r"(?<![A-Za-z0-9])HSS\s*((?:[3-9]\d|\d{3})(?:\.\d+)?)\s*[xX×*]\s*((?:[3-9]\d|\d{3})(?:\.\d+)?)\s*[xX×*]\s*(\d{1,2}(?:\.\d+)?)(?![\d./])", lambda m: f"{'SHS' if float(m.group(1)) == float(m.group(2)) else 'RHS'} {m.group(1)}x{m.group(2)}x{m.group(3)}", s, flags=re.I)
     return re.sub(r"\s+", " ", s).strip()
 
 

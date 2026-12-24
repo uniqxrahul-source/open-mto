@@ -85,7 +85,7 @@ def _master_grid(ctxs: list[dict[str, Any]]) -> dict[str, Any] | None:
                 row = [q[1 - coord] * m for q in ctx["texts"] for k, p in pairs if q[2].strip().upper().lstrip("0") == str(k) and abs(q[coord] - p) * m < 0.05]
                 return _on_lines(ctx, coord, statistics.median(row), pos) if row else pos
 
-            num, let = lined(g["num"], num_c), lined(g["let"], 1 - num_c)
+            num, let = lined([(g.get("prefix", "") + str(k), p) for k, p in g["num"]], num_c), lined(g["let"], 1 - num_c)
             n0, l0 = next(iter(num.values())), next(iter(let.values()), 0.0)
             best = {
                 "num": {k: round((p - n0) * sign, 3) for k, p in num.items()},
@@ -532,7 +532,7 @@ def locate_members(
             g = detect_grids(by_sheet[at["sheet"]])
             nc = 1 if g and g["num_axis"] == "y" else 0
             tol = 0.02 / by_sheet[at["sheet"]]["unit_to_m"]
-            cut = {p: grid["num"][str(k)] for k, p in g["num"] if str(k) in grid["num"]} if g else {}
+            cut = {p: grid["num"][n] for k, p in g["num"] for n in [g.get("prefix", "") + str(k)] if n in grid["num"]} if g else {}
 
             def on_line(p: tuple[float, float], raw_p: float) -> tuple[float, float]:
                 return next(((p[0], z) for q, z in cut.items() if abs(q - raw_p) <= tol), p)

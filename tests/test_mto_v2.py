@@ -1296,3 +1296,86 @@ def test_the_order_of_the_lines_does_not_change_a_length():
     lines = [(0.5, 0.0, 5.0, 0.0), (0.5, 0.8, 4.0, 0.8)]
     a, b = (_marked([(2.5, 0.4, "SB2", 1, 0)], s) for s in (lines, lines[::-1]))
     assert a[0]["len"] == b[0]["len"]
+
+
+# ---- sheets printed smaller, grids X1 / Y1, "TABLE OF STEEL SECTIONS", marks like "(UC1/C1)" (made-up sheets) ----
+
+
+def _xy_ctx(texts=(), segs=(), layout="B1 P1", role="PLAN"):
+    """X1-X5 every 7 m (the longer row), Y1-Y3 going down every 9 m; 1 unit = 1 m."""
+    bubbles = [(7.0 * i, 3.0, f"X{i + 1}") for i in range(5)] + [(-4.0, -9.0 * j, f"Y{j + 1}") for j in range(3)]
+    return {"layout": layout, "display_title": layout, "role": role, "unit_to_m": 1.0, "vw": 60, "vh": 60, "texts": [*bubbles, *texts], "struct_segs": list(segs), "long_segs": list(segs), "tiny_segs": []}
+
+
+def test_grids_named_x_and_y():
+    from engine.grid_geometry import detect_grids
+
+    g = detect_grids(_xy_ctx([(1.0, -5.0, "12"), (2.0, -5.0, "A")]))
+    assert g["num"] == [(i + 1, 7.0 * i) for i in range(5)] and g["num_axis"] == "x" and g["prefix"] == "X"
+    assert sorted(g["let"]) == [("Y1", 0.0), ("Y2", -9.0), ("Y3", -18.0)]
+    # numbered and lettered grids are read as before
+    assert "prefix" not in detect_grids(_grid_ctx())
+
+
+def test_a_sheet_printed_smaller_uses_its_dimensions_not_the_written_scale():
+    from engine.pdf_contexts import build_pdf_contexts
+    from engine.sheet_scale import PT_MM
+
+    for rot in (0, 90):
+        doc = _dimensioned_sheet(141.5 * PT_MM)
+        doc[0].insert_text((60, 620), "ROOF FRAMING PLAN   SCALE 1:100", fontsize=9)
+        ctxs, _, info = build_pdf_contexts("made up.pdf", (_turned(doc, rot) if rot else doc).tobytes())
+        assert abs(ctxs[0]["unit_to_m"] * 1000 / PT_MM - 141.5) < 0.5
+
+
+def test_table_of_steel_sections_with_two_tables_side_by_side():
+    from engine.cad_workflow import _framing_schedule
+    from engine.parsers import _clean_cad_text
+
+    records = load_catalog().records
+    table = [(20.0, -30.0, "TABLE OF STEEL SECTIONS"), (20.0, -31.0, "MB1"), (23.0, -31.0, "UB 406x178x60"), (27.0, -31.0, "SB1"), (29.0, -31.0, "UB 254x146x31"),
+             (20.0, -32.0, "HB1"), (23.0, -32.0, "HSS 200x200x8"), (27.0, -32.0, "SB2"), (29.0, -32.0, "UB 305x165x40")]
+    marks, _ = _framing_schedule(_xy_ctx(table), records)
+    assert {k: v.upper().replace(" ", "") for k, v in marks.items()} == {"MB1": "UB406X178X60", "SB1": "UB254X146X31", "HB1": "SHS200X200X8", "SB2": "UB305X165X40"}
+    assert "SHS" not in _clean_cad_text("HSS 10x10x0.5")  # inches
+
+
+def test_purlin_codes_with_the_thickness_in_the_number():
+    from engine.parsers import _extract_profile_tokens
+
+    records = load_catalog().records
+    z = _extract_profile_tokens("Z PURLIN Z25018", records)
+    assert z and "250" in z[0][1] and "1.8" in z[0][1]
+    assert _extract_profile_tokens("DRAWING C20020", records) == []  # a C code needs the word purlin or girt
+
+
+def test_steel_marks_beside_concrete_marks_are_counted_once_over_two_floors():
+    from engine.cad_workflow import _framing_schedule
+    from engine.column_layouts import column_layout_rows
+
+    records = load_catalog().records
+    marks = [(7.0 * i + 0.4, -9.0 * j - 0.4, "(UC1/C1)" if j else "(UC1)") for i in range(5) for j in range(3)] + [(10.0, -4.0, "C1"), (12.0, -4.0, "(UC2")]
+    ground = _xy_ctx([*marks, (2.0, -30.0, "GROUND FLOOR COLUMN LAYOUT")])
+    upper = _xy_ctx([*marks[:15], (2.0, -30.0, "FIRST FLOOR COLUMN LAYOUT")], layout="B1 P2")
+    weight = lambda p: lookup_profile(records, p)["unit_wt"]
+    rows, notes = column_layout_rows([ground, upper], _framing_schedule, records, weight)
+    assert rows == [] and "UC1 x15, UC2 x1" in notes[0] and "NOT IN THE TOTAL" in notes[0]  # never silent
+    sizes = {"UC1": "UC 254X254X73", "UC2": "UC 203X203X46"}
+    rows, _ = column_layout_rows([ground, upper], _framing_schedule, records, weight, sizes=sizes)
+    assert sorted((r["profile"], r["qty"]) for r in rows) == [("UC 203X203X46", 1), ("UC 254X254X73", 15)]
+
+
+def test_dashed_bracing_is_one_rod_not_many():
+    from engine.grid_geometry import count_bracing_diagonals, detect_grids
+
+    def dashed(x1, y1, x2, y2, n=16):
+        ln = math.hypot(x2 - x1, y2 - y1)
+        at = lambda f: (x1 + (x2 - x1) * f, y1 + (y2 - y1) * f)
+        return [(*at((i + 0.01) / n), *at((i + 0.99) / n), 0.98 * ln / n, "PDF") for i in range(n)]
+
+    ctx = _xy_ctx(segs=dashed(0, 0, 7, -9) + dashed(0, -9, 7, 0))
+    got = count_bracing_diagonals(ctx, detect_grids(ctx), ctx["struct_segs"])
+    assert got["rods"] == 2 and all(abs(v - math.hypot(7, 9)) < 0.1 for v in got["bays"]["GL1-GL2"])
+    # two solid rods in one line through two bays stay two rods
+    solid = [(7.0 * i, -9.0 * i, 7.0 * i + 7, -9.0 * i - 9, math.hypot(7, 9), "PDF") for i in range(2)]
+    assert count_bracing_diagonals(ctx, detect_grids(ctx), solid)["rods"] == 2
