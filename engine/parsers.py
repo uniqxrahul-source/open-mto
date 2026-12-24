@@ -17,7 +17,7 @@ import pymupdf as fitz
 from engine.catalog import lookup_profile, parse_circular_diameter_mm, repair_i_section_designation
 from engine.ocr_fallback import extract_ocr_page_words, normalize_ocr_steel_text
 from engine.parametric import normalize_cad_symbols
-from engine.vector_scale import auto_calibrate_and_measure_page, boxes_seen, count_non_titleblock_words, count_pdf_primitives
+from engine.vector_scale import auto_calibrate_and_measure_page, boxes_seen, count_non_titleblock_words, count_pdf_primitives, drop_measurements
 
 
 PROFILE_PATTERN = re.compile(
@@ -509,6 +509,7 @@ def _find_tag_coords(page: Any, raw_tag: str, words_override: list[tuple[Any, ..
 def inspect_pdf_bytes(file_bytes: bytes, filename: str, db_records: dict[str, dict[str, Any]]) -> dict[str, Any]:
     doc = fitz.open(stream=file_bytes, filetype="pdf")
     try:
+        drop_measurements(doc)
         profile_hits: Counter[str] = Counter()
         pages_info = []
         for idx in range(len(doc)):
@@ -681,6 +682,7 @@ def run_auto_takeoff(
         if lower.endswith(".pdf"):
             doc = fitz.open(stream=fbytes, filetype="pdf")
             try:
+                drop_measurements(doc)
                 page_summaries = []
                 for p_idx in range(len(doc)):
                     page = doc[p_idx]

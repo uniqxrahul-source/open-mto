@@ -10,6 +10,13 @@ tonnage, plates, anchor bolts and deck.
 
 No website, no account, no extra service: it uses the AI plan you already have.
 
+![3D checking view of a steel shed with a mezzanine](docs/images/3d_overview.png)
+
+*All pictures on this page show an invented demo building. Its data was prepared for the pictures to show what the
+output looks like; it is not a test result.*
+
+![Excel MTO with quantities, lengths, unit weights and remarks](docs/images/excel_mto.png)
+
 > **Privacy:** the engine runs entirely on your PC. In the review step, your AI agent looks at the
 > sheet images and text, so those **are sent to your AI provider**. For confidential drawings, check
 > that this is allowed, or run the engine alone (`python mto.py takeoff`).
@@ -66,6 +73,8 @@ views so you can check it, and corrects what you find.
 Ask your agent: *"Make the 3D view of this MTO."* You get one HTML file that opens offline in any
 browser. Turn it, hide member types, search a section, or click a member to see its MTO row and drawing.
 
+![A selected beam with its MTO row, length, weight and drawing](docs/images/3d_member.png)
+
 - Members stand where the **drawings** show them (grids, drawn lines, written levels), not where a
   program guessed. Approximate positions are marked.
 - It always says how much steel is **not** shown and lists it with its tonnes.
@@ -82,6 +91,8 @@ browser. Turn it, hide member types, search a section, or click a member to see 
 
 ## 2D measuring view (PDF)
 Ask your agent: *"Make the 2D view of this drawing."* You get one offline HTML file with every sheet.
+
+![Measuring a beam on a framing plan with the automatic scale](docs/images/2d_measure.png)
 
 - **Automatic scale:** worked out from the dimensions written on the sheet, and it tells you how many of them
   agree. The scale in the title block is only compared, because a PDF is often printed at another size.

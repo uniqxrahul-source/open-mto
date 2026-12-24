@@ -91,6 +91,25 @@ def boxes_seen(page: Any, boxes: Any) -> list[tuple[float, float, float, float]]
     return out
 
 
+_MEASURE_NOTE = re.compile(r"\s*\d+(?:[.,]\d+)?\s*(?:sq\s*)?(?:mm|cm|m|ft|in)\b", re.I)
+
+
+def drop_measurements(doc: Any) -> int:
+    """Take the measuring marks a person left in a PDF reader off the open document (in memory, never in the file), so
+    that their lines and lengths are not read as part of the drawing. Other notes stay: CAD programs store text as notes."""
+    n = 0
+    for page in doc:
+        marks = [
+            a.xref for a in page.annots() or []
+            if a.type[1] in ("Line", "PolyLine", "Polygon")
+            and ("MEASUREMENT" in (a.info.get("subject") or "").upper() or _MEASURE_NOTE.match(a.info.get("content") or ""))
+        ]
+        for x in marks:
+            page.delete_annot(page.load_annot(x))
+        n += len(marks)
+    return n
+
+
 def page_words_seen(page: Any) -> list[tuple[Any, ...]]:
     """`page.get_text("words")` with the boxes as you see them."""
     words = page.get_text("words") or []

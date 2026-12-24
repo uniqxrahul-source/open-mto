@@ -132,6 +132,8 @@ def cmd_render(a: argparse.Namespace) -> None:
     """Sheet images for an AI agent to look at (light: overview per page; full: + close-up tiles)."""
     import pymupdf as fitz
 
+    from engine.vector_scale import drop_measurements
+
     from engine.review import dxf_sheet_text
 
     os.makedirs(a.out, exist_ok=True)
@@ -145,6 +147,7 @@ def cmd_render(a: argparse.Namespace) -> None:
             written.append(path)
             continue
         doc = fitz.open(stream=data, filetype="pdf")
+        drop_measurements(doc)
         for i, page in enumerate(doc):
             w, h = page.rect.width, page.rect.height
             ov_dpi = max(36, int(a.max_px / (max(w, h) / 72.0)))

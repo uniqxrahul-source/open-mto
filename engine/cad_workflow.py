@@ -69,8 +69,9 @@ def default_assumptions() -> dict[str, Any]:
         "apply_conn_deductions": True,
         "exclude_conditional": True,
         # Hollow sections drawn ONLY on a side/end wall elevation (wall sub-framing that no
-        # plan, schedule or frame elevation shows) are left out (see docs/RULES.md, Scope).
-        "include_wall_only_hollow": False,
+        # plan, schedule or frame elevation shows) are counted and marked CHECK (see docs/RULES.md, Scope).
+        # False leaves them out and lists them in the notes.
+        "include_wall_only_hollow": True,
     }
 
 
@@ -1128,6 +1129,7 @@ def _run_workflow_on_contexts(
     frame_cols_seen: set[str] = set()  # column profiles already counted on rigid-frame elevations
     # Profiles named anywhere other than a side/end wall elevation
     profs_off_wall: set[str] = set()
+    wall_only: set[str] = set()
     for _v in vp_contexts:
         _side_sheet = _v["role"] == "ELEVATION" and re.search(r"SIDE\s+WALL|END\s+WALL", " ".join(t[2] for t in _v["texts"]).upper()) and not re.search(r"RIGID\s+FRAME", " ".join(t[2] for t in _v["texts"]).upper())
         for _x, _y, _t in _v["texts"]:
@@ -1235,14 +1237,19 @@ def _run_workflow_on_contexts(
                     if dv <= max_d and dv < dh:
                         skipped_elev[f"{canon} (portal column - counted on anchor plan)"] += 1
                         continue
-                if (
-                    is_side
-                    and not assump.get("include_wall_only_hollow", False)
-                    and canon.upper().startswith(("SHS", "RHS", "TUB", "CHS"))
-                    and canon not in profs_off_wall
-                ):
-                    skipped_elev[f"{canon} (wall-only hollow section, left out by rule)"] += 1
-                    continue
+                if is_side and canon.upper().startswith(("SHS", "RHS", "TUB", "CHS")) and canon not in profs_off_wall:
+                    if not assump.get("include_wall_only_hollow", True):
+                        skipped_elev[f"{canon} (wall-only hollow section, left out by setting)"] += 1
+                        continue
+                    wall_only.add(canon)
+                    # posts or rails: the kind of line most labels of this row stand at
+                    posts = 0
+                    row = [(x, y) for x, y, t in evp["texts"] if t == raw and abs(y - ty) * u_m <= 0.5]
+                    for x, y in row:
+                        dv = min((_pt_to_seg_dist(x, y, *sg[:4]) for sg in evp["struct_segs"] if _seg_kind(sg) == "V" and 2.0 <= sg[4] * u_m <= 14.0), default=float("inf"))
+                        dh = min((_pt_to_seg_dist(x, y, *sg[:4]) for sg in evp["struct_segs"] if _seg_kind(sg) != "V" and 0.8 <= sg[4] * u_m <= 30.0), default=float("inf"))
+                        posts += dv <= dh
+                    role = "Column" if 2 * posts > len(row) else "Strut"
                 if role == "Column" and is_side and canon in frame_cols_seen:
                     skipped_elev[f"{canon} (side-wall view of frame columns)"] += 1
                     continue
@@ -1405,6 +1412,7 @@ def _run_workflow_on_contexts(
                     "length_m": avg_l,
                     "remarks": (f"{sub_lbl} ({sub_mult} frames x {raw_cnt})" if sub_mult > 1 else f"Measured on {sub_title}")
                     + (" | lengths not measured - default 8.0m, check" if not lens else "")
+                    + (" | CHECK: seen only on the wall elevation, ask if it is in scope" if canon in wall_only else "")
                     + (f" | one label read, 2 columns as on {paired[(sub_title, canon)].split(' [')[0]}" if role == "Column" and (sub_title, canon) in paired else ""),
                     "at": {"sheet": lay, "on": "elevation", "view": sub_title, "segs": local_segs[(sub_title, canon, role)]},
                 }

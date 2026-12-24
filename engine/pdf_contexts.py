@@ -24,6 +24,7 @@ from engine.vector_scale import (
     auto_calibrate_and_measure_page,
     boxes_seen,
     count_non_titleblock_words,
+    drop_measurements,
     page_words_seen,
     seen_from,
     count_pdf_primitives,
@@ -203,6 +204,9 @@ def build_pdf_contexts(
 
     doc = fitz.open(stream=fbytes, filetype="pdf")
     try:
+        n_marks = drop_measurements(doc)
+        if n_marks:
+            notes.append(f"{base}: {n_marks} measuring mark(s) left in the PDF by a person were ignored.")
         for p_idx in range(len(doc)):
             page = doc[p_idx]
             layout = base if len(doc) == 1 else f"{base} P{p_idx + 1}"

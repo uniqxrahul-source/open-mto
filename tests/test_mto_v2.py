@@ -387,7 +387,7 @@ def test_each_column_takes_the_length_drawn_at_its_own_grid():
     assert rows(column_length_finder(ctxs, {})) == [(9, 6.167, True)]
 
 
-def test_wall_only_hollow_sections_are_left_out_by_default():
+def test_wall_only_hollow_sections_are_counted_and_marked_check():
     import pymupdf as fitz
 
     from engine.catalog import load_catalog
@@ -412,11 +412,57 @@ def test_wall_only_hollow_sections_are_left_out_by_default():
         ("p3.pdf", _pdf([(200, 420, "SIDE WALL ELEVATION @ GL. A"), (200, 300, "TUB 120X120X6"), (500, 300, "TUB 120X120X8")])),
     ]
     res = run_auto_takeoff(files, cat.records)
-    profs = {r["profile"] for r in res["steel_rows"]}
-    assert "SHS 120X120X6" not in profs  # only on the wall elevation -> left out
-    assert any("wall-only hollow" in n for n in res["notes"])
-    res_inc = run_auto_takeoff(files, cat.records, assumptions={"include_wall_only_hollow": True})
-    assert "SHS 120X120X6" in {r["profile"] for r in res_inc["steel_rows"]}
+    (wall,) = [r for r in res["steel_rows"] if r["profile"] == "SHS 120X120X6"]
+    assert "CHECK: seen only on the wall elevation" in wall["remarks"]
+    assert not any("CHECK: seen only" in r["remarks"] for r in res["steel_rows"] if r["profile"] == "SHS 120X120X8")
+    off = run_auto_takeoff(files, cat.records, assumptions={"include_wall_only_hollow": False})
+    assert "SHS 120X120X6" not in {r["profile"] for r in off["steel_rows"]}
+    assert any("wall-only hollow" in n for n in off["notes"])
+
+
+def test_wall_only_rails_in_one_row_are_all_rails():
+    from engine.cad_workflow import _run_workflow_on_contexts
+    from engine.catalog import load_catalog
+
+    # three rails in one row; the last label stands closer to a wall post than to its rail
+    segs = [(0, 4, 6, 4, 6.0, "PDF"), (6, 4, 12, 4, 6.0, "PDF"), (12, 4, 18, 4, 6.0, "PDF"), (17.9, 0, 17.9, 9, 9.0, "PDF")]
+    texts = [(3, 3.7, "TUB 120X120X6"), (9, 3.7, "TUB 120X120X6"), (17.8, 3.7, "TUB 120X120X6"), (5, -3, "SIDE WALL ELEVATION @ GL. A")]
+    ctx = {
+        "layout": "P1", "display_title": "P1", "role": "ELEVATION", "unit_to_m": 1.0, "vw": 30.0, "vh": 20.0,
+        "x0": -5, "y0": -5, "x1": 25, "y1": 15, "texts": texts, "struct_segs": segs, "long_segs": segs,
+    }
+    res = _run_workflow_on_contexts([ctx], [], load_catalog().records, {}, [], [])
+    assert [(r["member_mark"], r["qty"], r["length_m"]) for r in res["steel_rows"] if r["profile"] == "SHS 120X120X6"] == [("Strut", 3, 6.0)]
+
+
+def test_measuring_marks_left_in_a_pdf_are_ignored():
+    import pymupdf as fitz
+
+    from engine.pdf_contexts import build_pdf_contexts
+
+    def _pdf(marks):
+        doc = fitz.open()
+        page = doc.new_page(width=1684, height=1191)
+        for i in range(8):
+            page.insert_text((200, 300 + 30 * i), f"UB 203X133X25 BEAM {i}", fontsize=8)
+        page.insert_text((1300, 1150), "SCALE 1:100", fontsize=8)
+        page.draw_line((210, 310), (510, 310))
+        if marks:
+            a = page.add_line_annot((210, 700), (710, 700))
+            a.set_info(content="9.64 m", subject="Distance Measurement")
+            a.update()
+        note = page.add_rect_annot((900, 700, 1000, 720))  # CAD programs keep text in notes like this one
+        note.set_info(content="SB1")
+        note.update()
+        b = doc.tobytes()
+        doc.close()
+        return b
+
+    notes = []
+    clean, marked = build_pdf_contexts("a.pdf", _pdf(False))[0][0], build_pdf_contexts("a.pdf", _pdf(True), notes)[0][0]
+    for k in ("texts", "struct_segs", "long_segs"):
+        assert clean[k] == marked[k]
+    assert any("1 measuring mark(s)" in n for n in notes)
 
 
 # ---- round 3: joint multipliers, bracing, purlin cleats, sag rods ----
@@ -1243,3 +1289,10 @@ def test_a_platform_sheet_is_counted_whatever_its_name(tmp_path):
     assert _framing_schedule(ctx, records)[0] == {"SB1": "SHS 200X200X6"}
     res = _run_workflow_on_contexts([ctx], [], records, {}, [], [])
     assert [(r["profile"], r["qty"], r["length_m"]) for r in res["steel_rows"] if "Mark SB1" in r["remarks"]] == [("SHS 200X200X6", 1, 6.0)]
+
+
+def test_the_order_of_the_lines_does_not_change_a_length():
+    # two lines at the same distance from the mark: always the same one is taken
+    lines = [(0.5, 0.0, 5.0, 0.0), (0.5, 0.8, 4.0, 0.8)]
+    a, b = (_marked([(2.5, 0.4, "SB2", 1, 0)], s) for s in (lines, lines[::-1]))
+    assert a[0]["len"] == b[0]["len"]

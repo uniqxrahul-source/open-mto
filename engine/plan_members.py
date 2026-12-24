@@ -28,7 +28,7 @@ def measure_marks(ctx: dict[str, Any], marks: dict[str, str], area: tuple[float,
             continue
         labels.append({"mark": mk, "x": cx * u, "y": cy * u, "d": (dx, dy), "line": None})
 
-    lines = [tuple(v * u for v in s[:4]) for s in {*ctx["struct_segs"], *ctx.get("long_segs", []), *ctx.get("tiny_segs", [])}]
+    lines = [tuple(v * u for v in s[:4]) for s in sorted({*ctx["struct_segs"], *ctx.get("long_segs", []), *ctx.get("tiny_segs", [])})]
     lines = [s for s in lines if math.hypot(s[2] - s[0], s[3] - s[1]) >= 0.5 and not _is_grid_line(s, gx, gy)]
 
     lines = _without_dashes(lines, gx, gy)

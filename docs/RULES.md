@@ -18,7 +18,9 @@ after the take-off is too late.*
   Where a drawing shows steel members but a note says RC, keep the steel.
 - Members marked **"IF REQD." / "if required by design"** are left out and listed as excluded.
 - **Hollow sections that appear only on a side / end wall elevation**, and on no plan, schedule or
-  frame elevation, are left out and listed in the notes (switch: `include_wall_only_hollow`).
+  frame elevation, are counted and marked CHECK: ask if they are in scope (switch:
+  `include_wall_only_hollow`; off leaves them out and lists them in the notes).
+- **Measuring marks** that a person left in a PDF are not part of the drawing: they are ignored.
 
 ## 2. Counting
 - Count every member **bay by bay, grid by grid**. Never multiply frames × bays blindly when bays

@@ -30,3 +30,9 @@ out/
 !tests/fixtures/**
 private_fingerprints.txt
 .env
+
+# pictures of the invented demo building, the only images allowed
+!docs/images/3d_overview.png
+!docs/images/3d_member.png
+!docs/images/2d_measure.png
+!docs/images/excel_mto.png
